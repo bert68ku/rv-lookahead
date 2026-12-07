@@ -93,7 +93,6 @@ async function geocode(text) {
   const viaHelper = helperOn() && P.helper.caps.ors;
   if (!S.key && !viaHelper) throw new Error('Add your OpenRouteService key in Settings first.');
   const u = new URL(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/geocode' : ORS + '/pelias/v1/search');
-  if (!viaHelper) u.searchParams.set('api_key', S.key);
   u.searchParams.set('text', text);
   u.searchParams.set('size', '5');
   if (here) { u.searchParams.set('focus.point.lon', here[0]); u.searchParams.set('focus.point.lat', here[1]); }
@@ -342,7 +341,7 @@ async function find(inputId, ulId, pick) {
 $('testKey').addEventListener('click', async () => {
   const k = $('sKey').value.trim(); const out = $('keyMsg'); out.textContent = 'Testing...';
   try {
-    const r = await fetch(ORS + '/pelias/v1/search?size=1&text=Denver&api_key=' + encodeURIComponent(k));
+    const r = await fetch(ORS + '/openrouteservice/v2/directions/driving-car/geojson', { method: 'POST', headers: { Authorization: k, 'Content-Type': 'application/json' }, body: JSON.stringify({ coordinates: [[-104.99, 39.74], [-104.80, 39.70]] }) });
     const t = await r.text();
     out.textContent = r.ok ? 'Key works.' : 'Key failed (' + r.status + '): ' + t.slice(0, 160);
   } catch (e) { out.textContent = 'Could not reach OpenRouteService: ' + e.message; }

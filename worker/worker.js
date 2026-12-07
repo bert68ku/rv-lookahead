@@ -49,7 +49,6 @@ export default {
         need(env.ORS_KEY, 'ORS_KEY');
         const u = new URL(ORS + '/pelias/v1/search');
         for (const [k, v] of q) if (k !== 'api_key') u.searchParams.set(k, v);
-        u.searchParams.set('api_key', env.ORS_KEY);
         const r = await fetch(u);
         return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
