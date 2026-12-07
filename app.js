@@ -5,7 +5,7 @@ const P = window.RVProviders;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ORS = 'https://api.heigit.org';
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const OVERPASS = ['https://overpass.private.coffee/api/interpreter', 'https://overpass-api.de/api/interpreter'];
 
 // Defaults: 2026 Brinkley Model G 3970 behind an F-350 DRW. Height has 2 in of margin over the 13'4" spec.
 const DEF = { key: '', heightFt: 13.5, widthFt: 8.5, trailerFt: 45.4, totalFt: 65, weightLb: 31000, pacePct: 10, radiusMi: 10, hours: '3,4,5', hazmat: true, hide: false, helperUrl: '', appToken: '' };

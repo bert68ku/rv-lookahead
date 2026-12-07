@@ -40,9 +40,9 @@
           const st = a ? dates.map(d => a[d] || 'unknown') : null;
           const maxFt = s.max_trailer_length || s.max_rv_length || s.driveway_length || null;
           return {
-            name: s.name || s.site || String(s.id), loop: s.loop || s.loop_name || '', maxFt,
+            name: s.name || String(s.id), loop: s.loop_name || '', maxFt,
             open: st ? st.every(x => x === 'available') : null, fcfs: st ? st.some(x => x === 'first-come-first-serve') : false,
-            fits: maxFt ? maxFt >= rig.trailerFt : null, pullThrough: !!s.pull_through, hookups: [], url: c.cf.reservation_url || '',
+            fits: maxFt ? maxFt >= rig.trailerFt : null, pullThrough: !!s.pull_through, hookups: [s.electric_hookups && 'Power', s.water_hookups && 'Water', s.sewer_hookups && 'Sewer'].filter(Boolean), url: s.reservation_url || c.cf.reservation_url || '',
           };
         });
         return finish({ source: 'Campflare', url: c.cf.reservation_url || '', sites: list, maps: [] });
