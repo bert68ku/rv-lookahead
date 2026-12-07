@@ -1,0 +1,391 @@
+{
+'use strict';
+const C = window.RVCore;
+const P = window.RVProviders;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ORS = 'https://api.openrouteservice.org';
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+
+// Defaults: 2026 Brinkley Model G 3970 behind an F-350 DRW. Height has 2 in of margin over the 13'4" spec.
+const DEF = { key: '', heightFt: 13.5, widthFt: 8.5, trailerFt: 45.4, totalFt: 65, weightLb: 31000, pacePct: 10, radiusMi: 10, hours: '3,4,5', hazmat: true, hide: false, helperUrl: '', appToken: '' };
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('rvla.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('rvla.' + k, JSON.stringify(v)); } catch {} },
+};
+let S = Object.assign({}, DEF, store.get('settings', {}));
+let route = store.get('route', null);      // {coords,time,dist,summary,from,to,planned}
+let here = null;                           // [lon,lat]
+let fromPt = null, toPt = null;
+let results = [], curBand = null, lastSearchT = null, watchId = null;
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+let stay = { start: today(), nights: 1 };
+const reports = {};   // campground id -> availability report
+const helperOn = () => !!(P.helper.url && !P.helper.caps.error && P.helper.caps.ok);
+
+const rig = () => ({ heightFt: +S.heightFt, widthFt: +S.widthFt, trailerFt: +S.trailerFt, totalFt: +S.totalFt, weightLb: +S.weightLb });
+const pace = () => 1 + (+S.pacePct || 0) / 100;
+const hoursList = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
+const status = (msg, err) => { const el = $('status'); el.textContent = msg; el.className = err ? 'note err' : 'note'; };
+const ftIn = f => { const i = Math.round(f * 12); return Math.floor(i / 12) + "'" + (i % 12) + '"'; };
+
+function rigLine() {
+  $('rigLine').textContent = `${ftIn(S.heightFt)} tall, ${S.totalFt} ft long, ${Math.round(S.weightLb / 1000)}k lb` + (S.hazmat ? ', propane aboard' : '') + (S.key || P.helper.caps.ors ? '' : '. Add API key in Settings') + (helperOn() ? '. Live availability on' : '');
+}
+
+// ---------- Map ----------
+const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+const lyr = { route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
+const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
+const ll = c => [c[1], c[0]];
+
+function drawRoute() {
+  lyr.route.clearLayers();
+  if (!route) return;
+  const line = L.polyline(route.coords.map(ll), { color: '#1e6fd9', weight: 5, opacity: .85 }).addTo(lyr.route);
+  L.circleMarker(ll(route.coords[route.coords.length - 1]), { radius: 8, color: '#fff', weight: 3, fillColor: '#00593a', fillOpacity: 1 }).bindTooltip('Destination').addTo(lyr.route);
+  map.fitBounds(line.getBounds(), { padding: [20, 20] });
+}
+function drawMe() {
+  lyr.me.clearLayers();
+  if (here) L.circleMarker(ll(here), { radius: 9, color: '#fff', weight: 3, fillColor: '#1e6fd9', fillOpacity: 1 }).bindTooltip('You').addTo(lyr.me);
+}
+
+// ---------- Position along route ----------
+function startIndex() {
+  if (!route) return 0;
+  if (!here) return 0;
+  const n = C.nearestIndex(route.coords, here);
+  return n.meters < 5000 ? n.index : (route._offRoute = n.meters, 0);
+}
+
+function drawBands(si) {
+  lyr.bands.clearLayers();
+  if (!route) return;
+  const t0 = route.time[si];
+  C.makeBands(hoursList()).forEach((b, k) => {
+    const a = C.indexAtTime(route.time, t0 + b.lo * 3600 / pace());
+    const z = C.indexAtTime(route.time, t0 + b.hi * 3600 / pace());
+    if (z > a) L.polyline(route.coords.slice(a, z + 1).map(ll), { color: BANDCOL[k], weight: 9, opacity: .75 }).bindTooltip(b.h + ' h ahead').addTo(lyr.bands);
+  });
+}
+
+function summary() {
+  if (!route) { $('sumCard').hidden = true; return; }
+  const si = startIndex();
+  const n = route.coords.length - 1;
+  const leftMi = (route.dist[n] - route.dist[si]) / C.MI;
+  const leftH = (route.time[n] - route.time[si]) * pace() / 3600;
+  const off = !!(here && route._offRoute && si === 0);
+  $('sum').innerHTML =
+    `<div>Left to drive<b>${Math.round(leftMi)} mi</b></div>` +
+    `<div>At your pace<b>${C.fmtHrs(leftH)}</b></div>` +
+    `<div>To<b style="font-size:16px;white-space:normal">${esc(route.to || 'Destination')}</b></div>` +
+    (off ? `<div class="err" style="flex-basis:100%">You are ${Math.round(route._offRoute / C.MI)} mi off this route, so times count from the route start.</div>` : '');
+  $('sumCard').hidden = false;
+  route._offRoute = 0;
+}
+
+// ---------- Network ----------
+async function geocode(text) {
+  const viaHelper = helperOn() && P.helper.caps.ors;
+  if (!S.key && !viaHelper) throw new Error('Add your OpenRouteService key in Settings first.');
+  const u = new URL(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/geocode' : ORS + '/geocode/search');
+  if (!viaHelper) u.searchParams.set('api_key', S.key);
+  u.searchParams.set('text', text);
+  u.searchParams.set('boundary.country', 'USA,CAN'); u.searchParams.set('size', '5');
+  if (here) { u.searchParams.set('focus.point.lon', here[0]); u.searchParams.set('focus.point.lat', here[1]); }
+  const r = await fetch(u, viaHelper ? { headers: { 'X-App-Token': S.appToken || '' } } : {});
+  if (!r.ok) throw new Error('Address search failed (' + r.status + ').');
+  const j = await r.json();
+  return (j.features || []).map(f => ({ label: f.properties.label, pt: f.geometry.coordinates }));
+}
+
+async function getRoute(a, b) {
+  const viaHelper = helperOn() && P.helper.caps.ors;
+  const r = await fetch(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/route' : ORS + '/v2/directions/driving-hgv/geojson', {
+    method: 'POST', headers: viaHelper ? { 'X-App-Token': S.appToken || '', 'Content-Type': 'application/json' } : { 'Authorization': S.key, 'Content-Type': 'application/json' },
+    body: JSON.stringify(C.orsBody(a, b, rig(), S.hazmat)),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('Routing failed: ' + (j.error?.message || j.error || r.status) + (r.status === 401 || r.status === 403 ? '. Check the API key.' : ''));
+  return C.parseOrs(j);
+}
+
+async function overpass(q) {
+  let last;
+  for (const ep of OVERPASS) {
+    try {
+      const r = await fetch(ep, { method: 'POST', body: new URLSearchParams({ data: q }) });
+      if (r.ok) return (await r.json()).elements || [];
+      last = new Error('Campground search busy (' + r.status + ')');
+    } catch (e) { last = e; }
+  }
+  throw last || new Error('Campground search failed');
+}
+
+// ---------- Search along route ----------
+async function searchCamps() {
+  if (!route) return;
+  const si = startIndex();
+  const bands = C.makeBands(hoursList());
+  const win = C.windowIndices(route.time, si, bands, pace());
+  drawBands(si); summary();
+  if (win.b <= win.a) { status('You are within ' + hoursList()[0] + ' hours of the destination. Nothing further to look ahead at.'); results = []; renderList(); return; }
+  const pts = C.sample(route.coords, win.a, win.b, 3000);
+  status('Looking for campgrounds along ' + Math.round((route.dist[win.b] - route.dist[win.a]) / C.MI) + ' miles of route...');
+  $('refresh').disabled = true;
+  try {
+    const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI));
+    results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig());
+    if (helperOn() && P.helper.caps.campflare) {
+      status('Checking live availability for ' + stayLabel() + '...');
+      try { results = mergeLive(results, await liveSearch(si, bands, win)); }
+      catch (e) { status('Live availability search failed: ' + e.message, true); }
+    }
+    lastSearchT = route.time[si];
+    const at = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const live = results.filter(r => r.live).length;
+    status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} with an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
+    if (!curBand || !bands.some(b => b.h === curBand)) curBand = bands[0].h;
+    renderList();
+  } catch (e) { status(e.message, true); }
+  finally { $('refresh').disabled = false; }
+}
+
+function stayLabel() {
+  const n = stay.nights === 1 ? '1 night' : stay.nights + ' nights';
+  return (stay.start === today() ? 'tonight' : new Date(stay.start + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) + ', ' + n;
+}
+
+const AGENCY = a => /state/i.test(a) ? 'State park' : /forest service|park service|land management|corps|reclamation|fish and wildlife|national/i.test(a) ? 'Federal' : /county|city|municipal|regional/i.test(a) ? 'County / city' : /koa/i.test(a) ? 'KOA' : 'Campground';
+
+async function liveSearch(si, bands, win) {
+  const out = [];
+  const pad = +S.radiusMi * C.MI;
+  for (const b of bands) {
+    const t0 = route.time[si];
+    const a = C.indexAtTime(route.time, t0 + b.lo * 3600 / pace()), z = C.indexAtTime(route.time, t0 + b.hi * 3600 / pace());
+    if (z <= a) continue;
+    const got = await P.cfSearch(C.bboxOf(C.sample(route.coords, a, z, 5000), pad), stay, rig());
+    out.push(...got);
+  }
+  const seen = new Set();
+  return out.filter(c => c.location && !seen.has(c.id) && seen.add(c.id)).map(c => {
+    const at = C.placePoint(route.coords, route.time, win, si, bands, pace(), c.location.latitude, c.location.longitude);
+    if (!at || at.offMi > +S.radiusMi * 1.25) return null;
+    const am = c.amenities || {};
+    const agency = (c.management && c.management.agency_name) || '';
+    return Object.assign(at, {
+      id: 'cf/' + c.id, lat: c.location.latitude, lon: c.location.longitude, name: c.name, cf: c, live: true,
+      tags: { website: c.reservation_url || (c.links && c.links[0] && c.links[0].url), phone: c.contact && c.contact.primary_phone },
+      kind: /koa/i.test(c.name) ? 'KOA' : AGENCY(agency + ' ' + c.name),
+      fit: { state: 'fits', note: 'Open site fits ' + Math.round(rig().trailerFt) + ' ft, ' + stayLabel() },
+      amen: [am.electric_hookups && 'Power', am.water_hookups && 'Water', am.sewer_hookups && 'Sewer', am.dump_station && 'Dump', c.has_pull_through_sites && 'Pull-through', c.big_rig_friendly && 'Big rig friendly',
+        c.price && c.price.minimum != null && ('$' + c.price.minimum + (c.price.maximum > c.price.minimum ? '-' + c.price.maximum : '')),
+        c.cell_service && c.cell_service.att != null && ('AT&T ' + Math.round(c.cell_service.att * 100) + '%')].filter(Boolean),
+    });
+  }).filter(Boolean);
+}
+
+function mergeLive(osm, live) {
+  const near = (a, b) => C.hav([a.lon, a.lat], [b.lon, b.lat]) < 600;
+  const rest = osm.filter(o => !live.some(l => near(l, o)));
+  for (const l of live) { const o = osm.find(x => near(l, x)); if (o) { l.osm = o; if (!l.tags.website) l.tags.website = o.tags.website; } }
+  const rank = { fits: 0, tight: 1, unknown: 2, short: 3, no: 4 };
+  return [...live, ...rest].sort((x, y) => x.band - y.band || (y.live === true) - (x.live === true) || rank[x.fit.state] - rank[y.fit.state] || x.offMi - y.offMi);
+}
+
+function etaText(hrs) {
+  const d = new Date(Date.now() + hrs * 3600e3);
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function renderList() {
+  $('resCard').hidden = !route;
+  if (!route) return;
+  if (curBand == null || !hoursList().includes(curBand)) curBand = hoursList()[0];
+  const hide = S.hide;
+  const shown = results.filter(r => !(hide && (r.fit.state === 'no' || r.fit.state === 'short')));
+  const bands = hoursList();
+  $('tabs').innerHTML = bands.map(h => {
+    const n = shown.filter(r => r.band === h).length;
+    return `<button type="button" data-h="${h}" aria-pressed="${h === curBand}">${h} h<small>${n} found, ~${etaText(h)}</small></button>`;
+  }).join('');
+  const list = shown.filter(r => r.band === curBand);
+  $('list').innerHTML = list.length ? list.map(r => {
+    const t = r.tags;
+    const site = t.website || t['contact:website'] || t.url;
+    r.site = site;
+    const mapQ = encodeURIComponent(r.name + ' campground map');
+    const phone = t.phone || t['contact:phone'];
+    const links = [
+      `<a href="https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lon}" target="_blank" rel="noopener">Map</a>`,
+      site && /^https?:\/\//i.test(site) ? `<a href="${esc(site)}" target="_blank" rel="noopener">Website</a>` : '',
+      phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a>` : '',
+      `<a href="https://www.google.com/search?q=${mapQ}&tbm=isch" target="_blank" rel="noopener">Park map</a>`,
+      r.kind === 'Federal' ? `<a href="https://www.recreation.gov/search?q=${encodeURIComponent(r.name)}" target="_blank" rel="noopener">Recreation.gov</a>` : '',
+      r.kind === 'KOA' ? `<a href="https://koa.com/search/?txtLocation=${encodeURIComponent(r.name)}" target="_blank" rel="noopener">KOA.com</a>` : '',
+    ].filter(Boolean).join('');
+    return `<article class="camp" data-id="${esc(r.id)}">
+      <h3 data-id="${esc(r.id)}">${esc(r.name)}</h3>
+      <div class="meta"><span class="badge b-${r.fit.state}">${esc(r.fit.note)}</span><span>${esc(r.kind)}</span>
+        <span>${C.fmtHrs(r.hrs)} ahead, ~${etaText(r.hrs)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span></div>
+      ${r.amen.length ? `<div class="meta">${r.amen.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
+      <div class="links">${links}</div>
+      ${helperOn() && P.adapters.some(x => x.can(r)) ? `<div><button type="button" class="chk-sites" data-id="${esc(r.id)}">${reports[r.id] ? 'Recheck sites' : 'Check open sites'}</button></div>` : ''}
+      <div class="rep" id="rep-${esc(r.id.replace(/\W/g, '_'))}">${reports[r.id] ? reportHtml(r, reports[r.id]) : ''}</div></article>`;
+  }).join('') : `<p class="note">No mapped campgrounds in this stretch within ${esc(S.radiusMi)} miles. Try the links below or widen the search in Settings.</p>`;
+
+  // Places with no public data: hand off to their own apps near the band's midpoint.
+  const si = startIndex();
+  const mid = route.coords[C.indexAtTime(route.time, route.time[si] + curBand * 3600 / pace())];
+  const at = `${mid[1].toFixed(4)},${mid[0].toFixed(4)}`;
+  $('more').innerHTML = `<b>Also check near the ${esc(curBand)} h mark</b><div class="links" style="margin-top:4px">
+    <a href="https://www.google.com/maps/search/rv+park/@${at},10z" target="_blank" rel="noopener">RV parks (Google)</a>
+    <a href="https://www.google.com/maps/search/KOA/@${at},9z" target="_blank" rel="noopener">KOA (Google)</a>
+    <a href="https://www.google.com/maps/search/state+park+campground/@${at},9z" target="_blank" rel="noopener">State parks (Google)</a>
+    <a href="https://www.harvesthosts.com/" target="_blank" rel="noopener">Harvest Hosts app</a>
+    <a href="https://www.campendium.com/" target="_blank" rel="noopener">Campendium</a></div>
+    <p class="note" style="margin:6px 0 0">Harvest Hosts has no public data, so search their app around ${esc(at)}.</p>`;
+
+  lyr.camps.clearLayers();
+  for (const r of shown) {
+    const on = r.band === curBand;
+    L.circleMarker([r.lat, r.lon], { radius: on ? 8 : 5, color: '#fff', weight: 2, fillColor: FITCOL[r.fit.state], fillOpacity: on ? 1 : .5 })
+      .bindPopup(`<b>${esc(r.name)}</b><br>${esc(r.kind)}, ${esc(r.fit.note)}<br>${C.fmtHrs(r.hrs)} ahead`)
+      .on('click', () => { curBand = r.band; renderList(); const el = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); el && el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); })
+      .addTo(lyr.camps)._rid = r.id;
+  }
+}
+
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button[data-h]'); if (b) { curBand = +b.dataset.h; renderList(); } });
+$('list').addEventListener('click', e => {
+  const h = e.target.closest('h3[data-id]'); if (!h) return;
+  const r = results.find(x => x.id === h.dataset.id); if (!r) return;
+  map.setView([r.lat, r.lon], 12);
+  lyr.camps.eachLayer(m => { if (m._rid === r.id) m.openPopup(); });
+  $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+});
+$('refresh').addEventListener('click', searchCamps);
+
+function reportHtml(r, d) {
+  if (d.loading) return '<p class="note">Checking sites...</p>';
+  if (d.error) return `<p class="note err">${esc(d.error)}</p>`;
+  if (d.none) return `<p class="note">${esc(d.note)} Call or use the website and park map links above.</p>`;
+  const c = d.counts, len = Math.round(rig().trailerFt);
+  const head = c.openFit ? `<b class="big ok">${c.openFit} open site${c.openFit > 1 ? 's' : ''} fit ${len} ft</b>`
+    : c.open ? `<b class="big warn">${c.open} open, ${c.openUnknownFit} with length not listed</b>` : `<b class="big bad">No open sites ${esc(stayLabel())}</b>`;
+  const rows = d.sites.filter(s => s.open).slice(0, 12).map(s => `<tr><td>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}</td><td>${esc(s.loop || '')}</td>
+    <td class="n">${s.maxFt ? esc(Math.round(s.maxFt)) + ' ft' : 'n/a'}</td><td>${s.fits === true ? 'Fits' : s.fits === false ? 'Too short' : 'Ask'}${s.pullThrough ? ', pull-through' : ''}${s.hookups && s.hookups.length ? ', ' + esc(s.hookups.join(' ')) : ''}</td></tr>`).join('');
+  const maps = (d.maps || []).slice(0, 3).map(m => /^https:/i.test(m.url) ? `<a href="${esc(m.url)}" target="_blank" rel="noopener"><img src="${esc(m.url)}" alt="${esc(m.title || 'Park map')}" loading="lazy"></a>` : '').join('');
+  return `<div class="repbox">${head}<span class="note"> of ${c.sites} sites, ${esc(stayLabel())}. Source: ${esc(d.source)}.</span>
+    ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
+    ${rows ? `<div class="scroll"><table class="stack"><thead><tr><th>Site</th><th>Loop</th><th>Max</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+    ${maps ? `<div class="maps">${maps}</div>` : ''}
+    ${d.url && /^https:/i.test(d.url) ? `<a class="btnlink" href="${esc(d.url)}" target="_blank" rel="noopener">${d.source === 'Recreation.gov' ? 'Reserve on Recreation.gov' : 'Open booking page'}</a>` : ''}</div>`;
+}
+
+$('list').addEventListener('click', async e => {
+  const b = e.target.closest('button.chk-sites'); if (!b) return;
+  const r = results.find(x => x.id === b.dataset.id); if (!r) return;
+  const slot = document.getElementById('rep-' + r.id.replace(/\W/g, '_'));
+  reports[r.id] = { loading: true }; slot.innerHTML = reportHtml(r, reports[r.id]); b.disabled = true;
+  try { reports[r.id] = await P.report(r, stay, rig()); } catch (err) { reports[r.id] = { error: err.message }; }
+  slot.innerHTML = reportHtml(r, reports[r.id]); b.disabled = false; b.textContent = 'Recheck sites';
+});
+
+$('stayDate').value = stay.start;
+$('stayDate').min = today();
+$('stayDate').addEventListener('change', () => { stay.start = $('stayDate').value || today(); for (const k in reports) delete reports[k]; if (route) searchCamps(); });
+$('stayN').addEventListener('change', () => { stay.nights = +$('stayN').value || 1; for (const k in reports) delete reports[k]; if (route) searchCamps(); });
+
+// ---------- Location ----------
+function locate() {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error('This browser has no location.'));
+    navigator.geolocation.getCurrentPosition(p => { here = [p.coords.longitude, p.coords.latitude]; drawMe(); res(here); },
+      e => rej(new Error('Location blocked or unavailable (' + e.message + '). You can type a start instead.')), { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
+}
+$('useHere').addEventListener('click', async () => {
+  try { status('Finding you...'); await locate(); fromPt = null; $('from').value = ''; $('from').placeholder = 'My location (found)'; status('Got your location.'); map.setView(ll(here), 9); }
+  catch (e) { status(e.message, true); }
+});
+
+$('follow').addEventListener('click', () => {
+  const b = $('follow');
+  if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; b.setAttribute('aria-pressed', 'false'); b.textContent = 'Follow me'; status('Stopped following.'); return; }
+  if (!navigator.geolocation) return status('This browser has no location.', true);
+  watchId = navigator.geolocation.watchPosition(p => {
+    here = [p.coords.longitude, p.coords.latitude]; drawMe();
+    if (!route) return;
+    const si = startIndex(); drawBands(si); summary();
+    // Re-search when you have driven 30+ minutes of route since the last search.
+    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) searchCamps(); else renderList();
+  }, e => status('Location: ' + e.message, true), { enableHighAccuracy: true, maximumAge: 30000 });
+  b.setAttribute('aria-pressed', 'true'); b.textContent = 'Following'; status('Following your location. Campgrounds refresh every 30 minutes of driving.');
+});
+
+// ---------- Address search ----------
+function hitList(ul, hits, pick) {
+  ul.innerHTML = hits.map((h, i) => `<li><button type="button" data-i="${i}">${esc(h.label)}</button></li>`).join('');
+  ul.onclick = e => { const b = e.target.closest('button[data-i]'); if (b) { pick(hits[+b.dataset.i]); ul.innerHTML = ''; } };
+}
+async function find(inputId, ulId, pick) {
+  const q = $(inputId).value.trim(); if (!q) return;
+  try { status('Searching...'); const hits = await geocode(q); hitList($(ulId), hits, pick); status(hits.length ? 'Pick a match.' : 'No match. Try adding the state.'); }
+  catch (e) { status(e.message, true); }
+}
+$('findTo').addEventListener('click', () => find('to', 'toHits', h => { toPt = h.pt; $('to').value = h.label; status('Destination set. Tap Plan.'); }));
+$('to').addEventListener('keydown', e => { if (e.key === 'Enter') $('findTo').click(); });
+$('from').addEventListener('keydown', e => { if (e.key === 'Enter') find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; }); });
+
+$('plan').addEventListener('click', async () => {
+  if (!S.key && !(helperOn() && P.helper.caps.ors)) { status('Add your free OpenRouteService key in Settings first.', true); $('openSet').click(); return; }
+  try {
+    if ($('to').value.trim() && !toPt) { await find('to', 'toHits', h => { toPt = h.pt; $('to').value = h.label; $('plan').click(); }); return; }
+    if (!toPt) return status('Pick a destination first.', true);
+    let a = fromPt;
+    if (!a) { if ($('from').value.trim()) { await find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; $('plan').click(); }); return; } a = here || await locate(); }
+    status('Planning an RV-safe route...'); $('plan').disabled = true;
+    const r = await getRoute(a, toPt);
+    route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
+    store.set('route', route);
+    drawRoute(); lastSearchT = null; curBand = null;
+    await searchCamps();
+  } catch (e) { status(e.message, true); }
+  finally { $('plan').disabled = false; }
+});
+
+// ---------- Settings ----------
+const F = { sKey: 'key', sH: 'heightFt', sW: 'widthFt', sTrl: 'trailerFt', sTot: 'totalFt', sWt: 'weightLb', sPace: 'pacePct', sRad: 'radiusMi', sHrs: 'hours', sHelper: 'helperUrl', sTok: 'appToken' };
+$('openSet').addEventListener('click', () => {
+  for (const [id, k] of Object.entries(F)) $(id).value = S[k];
+  $('sHaz').checked = !!S.hazmat; $('sHide').checked = !!S.hide;
+  $('setDlg').showModal();
+});
+$('setForm').addEventListener('submit', e => {
+  if (e.submitter && e.submitter.value !== 'save') return;
+  for (const [id, k] of Object.entries(F)) { const v = $(id).value.trim(); S[k] = ['key', 'hours', 'helperUrl', 'appToken'].includes(k) ? v : (v === '' ? DEF[k] : +v); }
+  if (!hoursList().length) S.hours = DEF.hours;
+  S.hazmat = $('sHaz').checked; S.hide = $('sHide').checked;
+  store.set('settings', S);
+  connectHelper().then(() => { if (route) { curBand = null; searchCamps(); } });
+});
+
+// ---------- Start ----------
+async function connectHelper() {
+  P.helper.url = S.helperUrl || ''; P.helper.token = S.appToken || '';
+  if (P.helper.url) { await P.helper.health(); if (P.helper.caps.error) status('Helper not reachable: ' + P.helper.caps.error, true); }
+  else P.helper.caps = {};
+  rigLine();
+  if (route) renderList();
+}
+rigLine();
+connectHelper();
+if (route && route.coords) { drawRoute(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
+else if (!S.key) status('Start in Settings: paste your free OpenRouteService key. Rig size is already filled in.');
+}

@@ -1,0 +1,192 @@
+// RV Lookahead helper: a small Cloudflare Worker that holds API keys and fetches
+// data the browser cannot reach directly (CORS). It only talks to the hosts below.
+//
+// Secrets (Workers > your worker > Settings > Variables and Secrets):
+//   ORS_KEY        OpenRouteService key (routing + address search)          optional
+//   RIDB_KEY       Recreation.gov RIDB key (campsite lengths, park maps)     optional
+//   CAMPFLARE_KEY  Campflare key (availability, site lengths, many agencies)  optional
+//   APP_TOKEN      Any long random string. The app must send it.            recommended
+// Plain variable:
+//   ALLOWED_ORIGIN e.g. https://bert68ku.github.io
+
+const ORS = 'https://api.openrouteservice.org';
+const RIDB = 'https://ridb.recreation.gov/api/v1';
+const RG = 'https://www.recreation.gov';
+const CF = 'https://api.campflare.com/v2';
+const UA = 'RV-Lookahead/1.0 (personal trip planner)';
+
+export default {
+  async fetch(req, env, ctx) {
+    const origin = req.headers.get('Origin') || '';
+    const allow = env.ALLOWED_ORIGIN || '*';
+    const cors = {
+      'Access-Control-Allow-Origin': allow === '*' ? '*' : (origin === allow ? origin : allow),
+      'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type,X-App-Token',
+      'Access-Control-Max-Age': '86400',
+      'Vary': 'Origin',
+    };
+    if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+    const json = (o, status = 200, extra = {}) => new Response(JSON.stringify(o), { status, headers: { ...cors, 'Content-Type': 'application/json', ...extra } });
+    if (allow !== '*' && origin && origin !== allow) return json({ error: 'origin not allowed' }, 403);
+    if (env.APP_TOKEN && req.headers.get('X-App-Token') !== env.APP_TOKEN) return json({ error: 'bad or missing app token' }, 401);
+
+    const url = new URL(req.url);
+    const p = url.pathname.replace(/\/+$/, '');
+    const q = url.searchParams;
+    try {
+      if (p === '' || p === '/health') {
+        return json({ ok: true, ors: !!env.ORS_KEY, ridb: !!env.RIDB_KEY, campflare: !!env.CAMPFLARE_KEY, recgov: true });
+      }
+
+      // ---- OpenRouteService passthrough (keeps the key off the phone) ----
+      if (p === '/ors/route' && req.method === 'POST') {
+        need(env.ORS_KEY, 'ORS_KEY');
+        const r = await fetch(ORS + '/v2/directions/driving-hgv/geojson', { method: 'POST', headers: { Authorization: env.ORS_KEY, 'Content-Type': 'application/json' }, body: await req.text() });
+        return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+      if (p === '/ors/geocode') {
+        need(env.ORS_KEY, 'ORS_KEY');
+        const u = new URL(ORS + '/geocode/search');
+        for (const [k, v] of q) if (k !== 'api_key') u.searchParams.set(k, v);
+        u.searchParams.set('api_key', env.ORS_KEY);
+        const r = await fetch(u);
+        return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+
+      // ---- Campflare (availability + site lengths across many agencies) ----
+      if (p === '/cf/search' && req.method === 'POST') {
+        need(env.CAMPFLARE_KEY, 'CAMPFLARE_KEY');
+        const body = await req.text();
+        const r = await cached(ctx, 'cf:s:' + await sha(body), 600, () => fetch(CF + '/campgrounds/search', { method: 'POST', headers: { Authorization: env.CAMPFLARE_KEY, 'Content-Type': 'application/json' }, body }));
+        return pass(r, cors);
+      }
+      let m = p.match(/^\/cf\/campground\/([\w-]+)\/(campsites|availability|notices)$/);
+      if (m) {
+        need(env.CAMPFLARE_KEY, 'CAMPFLARE_KEY');
+        const u = new URL(`${CF}/campground/${m[1]}/${m[2]}`);
+        if (m[2] === 'availability') { u.searchParams.set('start_date', ymd(q.get('start_date'))); u.searchParams.set('end_date', ymd(q.get('end_date'))); }
+        const r = await cached(ctx, 'cf:' + u, m[2] === 'campsites' ? 86400 : 600, () => fetch(u, { headers: { Authorization: env.CAMPFLARE_KEY } }));
+        return pass(r, cors);
+      }
+
+      // ---- Recreation.gov: match a campground near a point ----
+      if (p === '/rg/match') {
+        need(env.RIDB_KEY, 'RIDB_KEY');
+        const lat = +q.get('lat'), lon = +q.get('lon'), name = (q.get('name') || '').toLowerCase();
+        const u = `${RIDB}/facilities?latitude=${lat}&longitude=${lon}&radius=3&limit=20&full=false`;
+        const d = await (await cached(ctx, 'ridb:' + u, 604800, () => fetch(u, { headers: { apikey: env.RIDB_KEY, 'User-Agent': UA } }))).json();
+        const list = (d.RECDATA || []).filter(f => /campground/i.test(f.FacilityTypeDescription || ''));
+        list.forEach(f => { f._d = Math.hypot(f.FacilityLatitude - lat, (f.FacilityLongitude - lon) * Math.cos(lat * Math.PI / 180)); f._n = name && name.split(/\W+/).filter(w => w.length > 3 && (f.FacilityName || '').toLowerCase().includes(w)).length; });
+        list.sort((a, b) => b._n - a._n || a._d - b._d);
+        const f = list[0];
+        return json(f ? { id: String(f.FacilityID), name: f.FacilityName, reservable: !!f.Reservable, url: `${RG}/camping/campgrounds/${f.FacilityID}` } : { id: null });
+      }
+
+      // ---- Recreation.gov: sites that fit and are open for the stay ----
+      m = p.match(/^\/rg\/campground\/(\d+)$/);
+      if (m) {
+        need(env.RIDB_KEY, 'RIDB_KEY');
+        const id = m[1];
+        const start = ymd(q.get('start')), nights = Math.min(14, Math.max(1, +q.get('nights') || 1)), len = +q.get('len') || 0;
+        const [sites, media, avail] = await Promise.all([ridbSites(ctx, env, id), ridbMedia(ctx, env, id), rgAvailability(ctx, id, start, nights)]);
+        const dates = []; for (let i = 0; i < nights; i++) dates.push(addDays(start, i));
+        const out = sites.map(s => {
+          const a = avail.sites[s.id];
+          const st = a ? dates.map(d => a[d + 'T00:00:00Z'] || 'Unknown') : null;
+          const open = st ? st.every(x => /^(Available|Open)$/i.test(x)) : null;
+          const fcfs = st ? st.some(x => /walk|first/i.test(x)) : false;
+          return { ...s, open, fcfs, status: st ? st[0] : 'Unknown', fits: s.maxFt == null ? null : s.maxFt >= len };
+        });
+        const maps = media.filter(x => /map/i.test((x.Title || '') + ' ' + (x.Description || ''))).map(x => ({ title: x.Title, url: x.URL }));
+        return json({
+          id, source: 'recreation.gov', start, nights, len,
+          url: `${RG}/camping/campgrounds/${id}`,
+          availabilityOk: avail.ok, availabilityNote: avail.note,
+          counts: {
+            sites: out.length,
+            open: out.filter(s => s.open).length,
+            openFit: out.filter(s => s.open && s.fits).length,
+            openUnknownFit: out.filter(s => s.open && s.fits == null).length,
+          },
+          maps, sites: out.sort((a, b) => (b.open === true) - (a.open === true) || (b.fits === true) - (a.fits === true) || (b.maxFt || 0) - (a.maxFt || 0)).slice(0, 80),
+        }, 200, { 'Cache-Control': 'max-age=300' });
+      }
+
+      return json({ error: 'not found' }, 404);
+    } catch (e) {
+      return json({ error: String(e.message || e) }, e.status || 502);
+    }
+  },
+};
+
+function need(v, name) { if (!v) { const e = new Error(name + ' is not set on the helper'); e.status = 501; throw e; } }
+function ymd(s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(s || '')) { const e = new Error('date must be YYYY-MM-DD'); e.status = 400; throw e; } return s; }
+function addDays(s, n) { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function pass(r, cors) { return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } }); }
+async function sha(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+
+// Edge cache so repeated lookups do not hammer the sources.
+async function cached(ctx, key, ttl, make) {
+  const cache = caches.default;
+  const k = new Request('https://cache.rv-lookahead/' + encodeURIComponent(key));
+  const hit = await cache.match(k);
+  if (hit) return hit;
+  const r = await make();
+  if (r.ok) {
+    const body = await r.arrayBuffer();
+    const keep = new Response(body, { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + ttl } });
+    ctx.waitUntil(cache.put(k, keep.clone()));
+    return keep;
+  }
+  return r;
+}
+
+async function ridbSites(ctx, env, id) {
+  const out = [];
+  for (let off = 0; off < 1000; off += 50) {
+    const u = `${RIDB}/facilities/${id}/campsites?limit=50&offset=${off}`;
+    const d = await (await cached(ctx, 'ridb:' + u, 604800, () => fetch(u, { headers: { apikey: env.RIDB_KEY, 'User-Agent': UA } }))).json();
+    const rows = d.RECDATA || [];
+    for (const s of rows) {
+      const eq = (s.PERMITTEDEQUIPMENT || []).map(e => ({ name: e.EquipmentName, ft: +e.MaxLength || 0 }));
+      const big = eq.filter(e => /fifth|trailer|rv|motorhome/i.test(e.name) && e.ft > 0);
+      const attr = Object.fromEntries((s.ATTRIBUTES || []).map(a => [a.AttributeName, a.AttributeValue]));
+      const vl = parseFloat(attr['Max Vehicle Length']);
+      const maxFt = big.length ? Math.max(...big.map(e => e.ft)) : (vl > 0 ? vl : null);
+      out.push({
+        id: String(s.CampsiteID), name: s.CampsiteName, loop: s.Loop, type: s.CampsiteType, maxFt,
+        fifthWheel: eq.some(e => /fifth/i.test(e.name)),
+        pullThrough: /pull/i.test(attr['Driveway Entry'] || ''), hookups: [attr['Electricity Hookup'] && 'Power ' + attr['Electricity Hookup'], /yes/i.test(attr['Water Hookup'] || '') && 'Water', /yes/i.test(attr['Sewer Hookup'] || '') && 'Sewer'].filter(Boolean),
+        url: `${RG}/camping/campsites/${s.CampsiteID}`,
+      });
+    }
+    const total = d.METADATA?.RESULTS?.TOTAL_COUNT ?? rows.length;
+    if (off + 50 >= total || !rows.length) break;
+  }
+  return out;
+}
+
+async function ridbMedia(ctx, env, id) {
+  const u = `${RIDB}/facilities/${id}/media?limit=50`;
+  try { const d = await (await cached(ctx, 'ridb:' + u, 604800, () => fetch(u, { headers: { apikey: env.RIDB_KEY, 'User-Agent': UA } }))).json(); return d.RECDATA || []; }
+  catch { return []; }
+}
+
+// Recreation.gov's own availability feed (what its website uses). Not an official API:
+// if it refuses us, the app falls back to a link.
+async function rgAvailability(ctx, id, start, nights) {
+  const months = new Set();
+  for (let i = 0; i < nights; i++) months.add(addDays(start, i).slice(0, 7));
+  const sites = {};
+  try {
+    for (const mo of months) {
+      const u = `${RG}/api/camps/availability/campground/${id}/month?start_date=${mo}-01T00%3A00%3A00.000Z`;
+      const r = await cached(ctx, 'rg:' + u, 600, () => fetch(u, { headers: { 'User-Agent': UA, Accept: 'application/json' } }));
+      if (!r.ok) return { ok: false, note: 'Recreation.gov did not answer (' + r.status + ')', sites };
+      const d = await r.json();
+      for (const [sid, s] of Object.entries(d.campsites || {})) sites[sid] = Object.assign(sites[sid] || {}, s.availabilities || {});
+    }
+    return { ok: true, sites };
+  } catch (e) { return { ok: false, note: String(e.message || e), sites }; }
+}

@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#00593a">
+<title>RV Lookahead</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* VOICE: calm, plain, glanceable at a fuel stop.
+   IDEA: an interstate guide sign: green field, white letters, exit-style distances.
+   PICTURE: the route map with the 3/4/5 hour stretches lit up.
+   COLOUR and TYPE: sign green, white, route blue, fit green/amber/red. Overpass (a Highway Gothic cousin).
+   LAYOUT: one column on a phone; map beside results on wide screens. */
+:root{color-scheme:light dark;
+  --sign:#00593a;--sign2:#00704a;--bg:light-dark(#f4f6f4,#0e1411);--card:light-dark(#fff,#17201b);
+  --ink:light-dark(#13201a,#e8efe9);--mute:light-dark(#5b6b62,#9db0a4);--line:light-dark(#d9e1dc,#2a372f);
+  --route:#1e6fd9;--ok:#1f8a4c;--warn:#c27a00;--bad:#c0392b;--unk:#6b7a72}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--sign);color:#fff;padding:12px max(4vw,14px);display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:4px solid #fff;box-shadow:0 2px 0 var(--sign)}
+header h1{font-size:26px;line-height:1.05;margin:0;font-weight:800;letter-spacing:.01em}
+header .rig{font-size:13px;opacity:.9;flex:1}
+header button{background:transparent;color:#fff;border:2px solid #fff;border-radius:8px}
+main{display:grid;gap:14px;padding:14px max(4vw,14px);max-width:1240px;margin:auto}
+@media(min-width:960px){main{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}#mapWrap{grid-column:2;grid-row:1/span 3;position:sticky;top:14px;height:calc(100vh - 100px)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+label{display:block;font-size:13px;color:var(--mute);margin:8px 0 3px}
+input,select{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-height:44px}
+button{font:inherit;font-weight:600;min-height:44px;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.go{background:var(--sign2);border-color:var(--sign2);color:#fff}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--route);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.row>*{flex:1 1 140px}
+.row>button{flex:0 0 auto}
+.hits{list-style:none;margin:6px 0 0;padding:0}.hits li button{width:100%;text-align:left;border-radius:0;border-width:0 0 1px;font-weight:400}
+#mapWrap{min-height:46vh;border-radius:12px;overflow:hidden;border:1px solid var(--line)}#map{width:100%;height:100%;min-height:46vh}
+.sum{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--mute)}.sum b{display:block;font-size:22px;color:var(--ink);font-weight:800;white-space:nowrap}
+.tabs{display:flex;gap:6px;margin-bottom:10px}.tabs button{flex:1;background:var(--sign);color:#fff;border:2px solid #fff;box-shadow:0 0 0 2px var(--sign);font-weight:800;font-size:18px}
+.tabs button[aria-pressed=false]{background:var(--card);color:var(--ink);box-shadow:none;border-color:var(--line)}
+.tabs small{display:block;font-size:12px;font-weight:400}
+.camp{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:4px}.camp:first-child{border-top:0}
+.camp h3{margin:0;font-size:17px;line-height:1.25;cursor:pointer}
+.meta{font-size:14px;color:var(--mute);display:flex;gap:4px 12px;flex-wrap:wrap}.meta span{white-space:nowrap}
+.badge{display:inline-block;font-size:12px;font-weight:800;color:#fff;border-radius:4px;padding:1px 7px;white-space:nowrap}
+.b-fits{background:var(--ok)}.b-tight{background:var(--warn)}.b-short,.b-no{background:var(--bad)}.b-unknown{background:var(--unk)}
+.links{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:14px}.links a{color:var(--route)}
+.note{font-size:13px;color:var(--mute)}.err{color:var(--bad);font-weight:600}
+.more{background:var(--bg);border-radius:8px;padding:10px;margin-top:8px;font-size:14px}
+details summary{cursor:pointer;font-weight:600;min-height:32px}
+dialog{border:0;border-radius:14px;padding:0;max-width:560px;width:calc(100% - 24px);background:var(--card);color:var(--ink)}
+dialog form{padding:16px}dialog::backdrop{background:#0008}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}
+.chk{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:15px;color:var(--ink)}.chk input{width:22px;min-height:22px}
+@media(max-width:600px){header .rig{order:3;flex-basis:100%}}
+.live{background:var(--ok);color:#fff;font-weight:800;border-radius:4px;padding:1px 7px;font-size:13px}
+.rep:empty{display:none}.repbox{background:var(--bg);border-radius:10px;padding:10px 12px;margin-top:6px;display:grid;gap:8px}
+.big{font-size:18px;font-weight:800}.big.ok{color:var(--ok)}.big.warn{color:var(--warn)}.big.bad{color:var(--bad)}
+table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;color:var(--mute);font-weight:600}td,th{padding:5px 8px 5px 0;border-bottom:1px solid var(--line)}td.n{text-align:right;white-space:nowrap}
+td a{color:var(--route)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{height:120px;border-radius:8px;border:1px solid var(--line)}
+.btnlink{display:inline-block;background:var(--sign2);color:#fff;text-decoration:none;font-weight:700;border-radius:8px;padding:10px 14px;justify-self:start}
+.chk-sites{margin-top:4px}
+pre,.scroll{overflow-x:auto}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:5.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:5em;margin-inline-start:-5.5em;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.camp{animation:in .25s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<header>
+  <h1>RV Lookahead</h1>
+  <div class="rig" id="rigLine">Rig settings loading</div>
+  <button type="button" id="openSet">Settings</button>
+</header>
+<main>
+  <section class="card" id="tripCard">
+    <div class="row">
+      <div><label for="from">From</label><input id="from" placeholder="My location" autocomplete="off"></div>
+      <button type="button" id="useHere">Use my location</button>
+    </div>
+    <ul class="hits" id="fromHits"></ul>
+    <div class="row">
+      <div><label for="to">To</label><input id="to" placeholder="City, park or address" autocomplete="off"></div>
+      <button type="button" id="findTo">Find</button>
+    </div>
+    <ul class="hits" id="toHits"></ul>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="go" id="plan" style="flex:1">Plan RV-safe route</button>
+      <button type="button" id="follow" aria-pressed="false">Follow me</button>
+    </div>
+    <p class="note" id="status">Enter a destination. Your API key and rig size live in Settings, on this device only.</p>
+  </section>
+
+  <div id="mapWrap"><div id="map" role="img" aria-label="Route map"></div></div>
+
+  <section class="card" id="sumCard" hidden>
+    <div class="sum" id="sum"></div>
+  </section>
+
+  <section class="card" id="resCard" hidden>
+    <div class="row" style="margin-bottom:10px">
+      <div><label for="stayDate">Stay starting</label><input type="date" id="stayDate"></div>
+      <div style="flex:0 1 120px"><label for="stayN">Nights</label><select id="stayN"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>7</option></select></div>
+    </div>
+    <div class="tabs" id="tabs"></div>
+    <div id="list"></div>
+    <div class="more" id="more"></div>
+    <div class="row" style="margin-top:10px"><button type="button" id="refresh">Refresh campgrounds</button></div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>What this can and cannot tell you</summary>
+      <ul class="note">
+        <li><b>Route:</b> OpenRouteService truck (HGV) routing with your height, width, length and weight. It only avoids restrictions that are mapped in OpenStreetMap. Low bridges are well mapped on main roads and patchy on back roads. Keep Garmin RV or Trucker Path running for turn-by-turn and trust posted signs over any app.</li>
+        <li><b>Drive time:</b> the router assumes truck speeds. Pace in Settings stretches it for towing, fuel and breaks.</li>
+        <li><b>Campgrounds:</b> from OpenStreetMap: most state parks, KOAs, federal and county campgrounds and many RV parks. Not Harvest Hosts (members only, no public data). Use the links under each time band for those.</li>
+        <li><b>Fit:</b> only a few listings post a max length. "Not posted" means call ahead. "Off route" is a straight-line distance, so the real drive is longer.</li>
+        <li><b>Live availability</b> (with the helper): Campflare covers federal and many state and private campgrounds, with site lengths. Recreation.gov covers federal campgrounds; its availability feed is the one its own website uses, not an official API, so it can break. Most state park booking sites (ReserveAmerica, UseDirect and others) block automated checks, so those get website and park map links instead. Always confirm the site's length on the booking page before you pay.</li>
+        <li><b>Directions links</b> open Google Maps, which is not RV-safe. Route the last miles in your RV GPS.</li>
+      </ul>
+    </details>
+  </section>
+</main>
+
+<dialog id="setDlg">
+  <form method="dialog" id="setForm">
+    <h2 style="margin:0 0 4px;font-size:22px">Settings</h2>
+    <p class="note">Saved on this phone only. Nothing is sent anywhere except the route and map requests.</p>
+    <label for="sKey">OpenRouteService API key</label>
+    <input id="sKey" autocomplete="off" spellcheck="false">
+    <p class="note">Free key: sign up at <a href="https://openrouteservice.org/dev/#/signup" target="_blank" rel="noopener">openrouteservice.org</a>, then copy the "Basic" token. Free tier allows about 2,000 routes a day.</p>
+    <div class="grid2">
+      <div><label for="sH">Height (ft, decimal)</label><input id="sH" type="number" step="0.1" inputmode="decimal"></div>
+      <div><label for="sW">Width (ft)</label><input id="sW" type="number" step="0.1" inputmode="decimal"></div>
+      <div><label for="sTrl">Trailer length (ft)</label><input id="sTrl" type="number" step="0.1" inputmode="decimal"></div>
+      <div><label for="sTot">Truck + trailer length (ft)</label><input id="sTot" type="number" step="0.5" inputmode="decimal"></div>
+      <div><label for="sWt">Combined weight (lb)</label><input id="sWt" type="number" step="500" inputmode="numeric"></div>
+      <div><label for="sPace">Pace (% slower than truck time)</label><input id="sPace" type="number" step="5" inputmode="numeric"></div>
+      <div><label for="sRad">Search miles each side of route</label><input id="sRad" type="number" step="1" inputmode="numeric"></div>
+      <div><label for="sHrs">Hours ahead</label><input id="sHrs" placeholder="3,4,5"></div>
+    </div>
+    <h3 style="margin:16px 0 0;font-size:17px">Live availability helper</h3>
+    <p class="note">Optional. The helper is your own small server that holds the Recreation.gov and Campflare keys and checks which sites are open and long enough. Setup steps are in the README.</p>
+    <label for="sHelper">Helper URL</label><input id="sHelper" placeholder="https://rv-lookahead.yourname.workers.dev" autocomplete="off" spellcheck="false">
+    <label for="sTok">Helper app token</label><input id="sTok" autocomplete="off" spellcheck="false">
+    <label class="chk"><input type="checkbox" id="sHaz"> Avoid roads closed to hazmat (propane and fuel tanks)</label>
+    <label class="chk"><input type="checkbox" id="sHide"> Hide places that clearly will not fit</label>
+    <div class="row" style="margin-top:14px"><button value="cancel" formnovalidate>Cancel</button><button class="go" value="save" id="saveSet">Save</button></div>
+  </form>
+</dialog>
+
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="core.js"></script>
+<script src="providers.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

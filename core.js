@@ -1,0 +1,229 @@
+// Pure logic for the RV lookahead planner. No DOM, no network: testable in Node.
+(function (root) {
+  'use strict';
+  const R = 6371008.8;
+  const toRad = d => d * Math.PI / 180;
+  const FT = 0.3048, LB_PER_T = 2204.62, MI = 1609.344;
+
+  // a, b are [lon, lat]
+  function hav(a, b) {
+    const dLat = toRad(b[1] - a[1]), dLon = toRad(b[0] - a[0]);
+    const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[1])) * Math.cos(toRad(b[1])) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+  }
+
+  // Cumulative seconds and meters at every route coordinate.
+  // steps: [{duration, distance, way_points:[i0,i1]}] from ORS segments.
+  function buildTimeline(coords, steps) {
+    const n = coords.length;
+    const dist = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) dist[i] = dist[i - 1] + hav(coords[i - 1], coords[i]);
+    const time = new Array(n).fill(0);
+    let tBase = 0;
+    for (const st of steps) {
+      const [i0, i1] = st.way_points;
+      const span = dist[i1] - dist[i0];
+      for (let i = i0 + 1; i <= i1; i++) {
+        const f = span > 0 ? (dist[i] - dist[i0]) / span : (i - i0) / Math.max(1, i1 - i0);
+        time[i] = tBase + f * st.duration;
+      }
+      tBase += st.duration;
+    }
+    // Guard against gaps between steps: keep time non-decreasing.
+    for (let i = 1; i < n; i++) if (time[i] < time[i - 1]) time[i] = time[i - 1];
+    return { time, dist };
+  }
+
+  function nearestIndex(coords, pt, from = 0, to = coords.length - 1) {
+    let best = -1, bd = Infinity;
+    for (let i = from; i <= to; i++) {
+      const d = hav(coords[i], pt);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return { index: best, meters: bd };
+  }
+
+  function indexAtTime(time, t) {
+    let lo = 0, hi = time.length - 1;
+    if (t <= time[0]) return 0;
+    if (t >= time[hi]) return hi;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (time[m] < t) lo = m; else hi = m; }
+    return hi;
+  }
+
+  // Thin a slice of the route to points spaced at least `step` meters apart.
+  function sample(coords, i0, i1, step) {
+    const out = [coords[i0]];
+    let last = coords[i0];
+    for (let i = i0 + 1; i <= i1; i++) {
+      if (hav(last, coords[i]) >= step || i === i1) { out.push(coords[i]); last = coords[i]; }
+    }
+    return out;
+  }
+
+  // Bands of drive time ahead of the current position, in hours.
+  // pace > 1 means you drive slower than the router assumes.
+  function makeBands(hours, half = 0.5) {
+    return hours.map(h => ({ h, lo: h - half, hi: h + half }));
+  }
+
+  function windowIndices(time, startIdx, bands, pace) {
+    const t0 = time[startIdx];
+    const lo = Math.min(...bands.map(b => b.lo)), hi = Math.max(...bands.map(b => b.hi));
+    const a = indexAtTime(time, t0 + lo * 3600 / pace);
+    const b = indexAtTime(time, t0 + hi * 3600 / pace);
+    return { a: Math.max(a, startIdx), b };
+  }
+
+  function overpassQuery(points, radiusM) {
+    const poly = points.map(p => p[1].toFixed(5) + ',' + p[0].toFixed(5)).join(',');
+    const a = `(around:${Math.round(radiusM)},${poly})`;
+    return `[out:json][timeout:60];(` +
+      `nwr["tourism"="camp_site"]${a};` +
+      `nwr["tourism"="caravan_site"]${a};` +
+      `);out center tags;`;
+  }
+
+  const FED = /(forest service|usfs|national park service|\bnps\b|bureau of land management|\bblm\b|corps of engineers|usace|fish and wildlife|bureau of reclamation|tennessee valley)/i;
+
+  function classify(tags) {
+    const name = tags.name || '';
+    const op = [tags.operator, tags['operator:type'], tags.ownership, tags.brand, tags.network].filter(Boolean).join(' ');
+    const all = name + ' ' + op;
+    if (/\bKOA\b|kampgrounds of america/i.test(all)) return 'KOA';
+    if (/state park|state recreation|state forest|state beach|department of (natural resources|conservation|parks)|\bdnr\b|state of /i.test(all) || /\bstate\b/i.test(tags['operator:type'] || '')) return 'State park';
+    if (FED.test(all) || /national (forest|park|recreation|grassland|wildlife)/i.test(name) || tags.ownership === 'national') return 'Federal';
+    if (/county|city of|municipal|regional park|parks and rec/i.test(all) || tags.ownership === 'municipal' || tags.ownership === 'county') return 'County / city';
+    if (/harvest host/i.test(all)) return 'Harvest Host';
+    if (tags.tourism === 'caravan_site') return 'RV park';
+    return 'Campground';
+  }
+
+  // Parse OSM length values like "40", "40 ft", "12.2", "40'" into feet.
+  function lenFt(v) {
+    if (!v) return null;
+    const s = String(v).trim().toLowerCase();
+    let m = s.match(/^(\d+(?:\.\d+)?)\s*(?:'|ft|feet)/);
+    if (m) return +m[1];
+    m = s.match(/^(\d+)'\s*(\d+)"?$/);
+    if (m) return +m[1] + m[2] / 12;
+    m = s.match(/^(\d+(?:\.\d+)?)\s*m$/);
+    if (m) return +m[1] / FT;
+    // Bare number: OSM says meters, but US mappers often type feet.
+    // No campsite is over 20 m long in practice, so treat > 20 as feet.
+    m = s.match(/^(\d+(?:\.\d+)?)$/);
+    if (m) return +m[1] > 20 ? +m[1] : +m[1] / FT;
+    return null;
+  }
+
+  // Returns {state: 'no'|'fits'|'tight'|'short'|'unknown', note}
+  function fit(tags, rig) {
+    if (tags.caravans === 'no' || tags.motorhome === 'no') return { state: 'no', note: 'No RVs or trailers' };
+    if (tags.backcountry === 'yes' || tags.camp_site === 'backcountry' || tags.camp_site === 'tent') return { state: 'no', note: 'Tent or backcountry only' };
+    if (tags.group_only === 'yes') return { state: 'no', note: 'Group sites only' };
+    const keys = ['maxlength:caravan', 'maxlength:trailer', 'maxlength:motorhome', 'maxlength'];
+    for (const k of keys) {
+      const f = lenFt(tags[k]);
+      if (f) {
+        if (f >= rig.trailerFt + 2) return { state: 'fits', note: `Posted max ${Math.round(f)} ft` };
+        if (f >= rig.trailerFt - 1) return { state: 'tight', note: `Posted max ${Math.round(f)} ft, tight` };
+        return { state: 'short', note: `Posted max ${Math.round(f)} ft` };
+      }
+    }
+    const hint = tags.tourism === 'caravan_site' ? 'RV park, length not posted' : 'Length not posted';
+    return { state: 'unknown', note: hint };
+  }
+
+  function amenities(tags) {
+    const out = [];
+    if (/yes|50|30/.test(tags.power_supply || '') || tags['power_supply'] === 'yes') out.push('Power');
+    if (tags.drinking_water === 'yes' || tags.water_point === 'yes') out.push('Water');
+    if (tags.sanitary_dump_station === 'yes' || tags.sanitary_dump_station === 'customers') out.push('Dump');
+    if (tags.sewer === 'yes' || tags.waste_disposal === 'yes') out.push('Sewer');
+    if (tags.fee === 'no') out.push('Free');
+    if (tags.reservation === 'required') out.push('Reservation required');
+    if (tags.reservation === 'no') out.push('First come');
+    if (tags.seasonal && tags.seasonal !== 'no') out.push('Seasonal');
+    return out;
+  }
+
+  // Attach route position, drive time and band to each Overpass element.
+  function placeResults(elements, coords, time, win, startIdx, bands, pace, rig) {
+    const t0 = time[startIdx];
+    const seen = new Set();
+    const out = [];
+    for (const el of elements) {
+      const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
+      if (lat == null || lon == null) continue;
+      const tags = el.tags || {};
+      const key = (tags.name || '') + '|' + lat.toFixed(3) + '|' + lon.toFixed(3);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const near = nearestIndex(coords, [lon, lat], win.a, win.b);
+      const hrs = (time[near.index] - t0) * pace / 3600;
+      const band = bands.find(b => hrs >= b.lo && hrs < b.hi);
+      if (!band) continue;
+      out.push({
+        id: el.type + '/' + el.id, lat, lon, tags,
+        name: tags.name || (tags.tourism === 'caravan_site' ? 'Unnamed RV park' : 'Unnamed campground'),
+        kind: classify(tags), fit: fit(tags, rig), amen: amenities(tags),
+        routeIdx: near.index, offMi: near.meters / MI, hrs, band: band.h,
+      });
+    }
+    const rank = { fits: 0, tight: 1, unknown: 2, short: 3, no: 4 };
+    out.sort((x, y) => x.band - y.band || rank[x.fit.state] - rank[y.fit.state] || x.offMi - y.offMi);
+    return out;
+  }
+
+  function placePoint(coords, time, win, startIdx, bands, pace, lat, lon) {
+    const near = nearestIndex(coords, [lon, lat], win.a, win.b);
+    const hrs = (time[near.index] - time[startIdx]) * pace / 3600;
+    const band = bands.find(b => hrs >= b.lo && hrs < b.hi);
+    return band ? { routeIdx: near.index, offMi: near.meters / MI, hrs, band: band.h } : null;
+  }
+
+  function bboxOf(points, padM) {
+    let a = 90, b = -90, c = 180, d = -180;
+    for (const p of points) { a = Math.min(a, p[1]); b = Math.max(b, p[1]); c = Math.min(c, p[0]); d = Math.max(d, p[0]); }
+    const dLat = padM / 111320, dLon = padM / (111320 * Math.cos(toRad((a + b) / 2)));
+    return { min_latitude: a - dLat, max_latitude: b + dLat, min_longitude: c - dLon, max_longitude: d + dLon };
+  }
+
+  function orsBody(start, end, rig, avoidHazmat) {
+    return {
+      coordinates: [start, end],
+      instructions: true,
+      units: 'm',
+      options: {
+        vehicle_type: 'hgv',
+        profile_params: {
+          restrictions: {
+            height: +(rig.heightFt * FT).toFixed(2),
+            width: +(rig.widthFt * FT).toFixed(2),
+            length: +(rig.totalFt * FT).toFixed(2),
+            weight: +(rig.weightLb / LB_PER_T).toFixed(1),
+            hazmat: !!avoidHazmat,
+          },
+        },
+      },
+    };
+  }
+
+  function parseOrs(geo) {
+    const f = geo.features && geo.features[0];
+    if (!f) throw new Error('No route in response');
+    const coords = f.geometry.coordinates.map(c => [c[0], c[1]]);
+    const steps = [];
+    for (const seg of f.properties.segments || []) for (const st of seg.steps || []) steps.push(st);
+    const tl = buildTimeline(coords, steps);
+    return { coords, time: tl.time, dist: tl.dist, summary: f.properties.summary || {} };
+  }
+
+  function fmtHrs(h) {
+    const m = Math.round(h * 60);
+    return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
+  }
+
+  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
+})(this);

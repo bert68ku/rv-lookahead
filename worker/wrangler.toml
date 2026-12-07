@@ -1,0 +1,7 @@
+name = "rv-lookahead"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://bert68ku.github.io"
+# Secrets (set with `npx wrangler secret put NAME`): ORS_KEY, RIDB_KEY, CAMPFLARE_KEY, APP_TOKEN
