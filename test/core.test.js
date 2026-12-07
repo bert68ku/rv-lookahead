@@ -27,3 +27,15 @@ const q=C.overpassQuery(C.sample(coords,win.a,win.b,3000),16000);console.log(q.l
 // pace 1.2: bands shift earlier on route
 const w2=C.windowIndices(tl.time,start,bands,1.2);console.log('pace win',(tl.time[w2.b]-tl.time[start])/3600);
 console.log(C.fmtHrs(3.95));console.log('ALL OK');
+{
+const C2=require('../core.js');const assert=require('assert');
+assert(Math.abs(C2.bearing([0,0],[1,0])-90)<0.5);assert(Math.abs(C2.bearing([0,0],[0,1]))<0.5);
+assert(Math.abs(C2.crosswind(40,180,90)-40)<0.01);assert(C2.crosswind(40,90,90)<0.01);
+const co=[];for(let i=0;i<100;i++)co.push([-100+i*0.01,39]);const ti=co.map((_,i)=>i*360);
+const wp=C2.weatherPoints(co,ti,0,1,1,24);console.log('wpts',wp.map(p=>p.hrs.toFixed(1)+'@'+Math.round(p.heading)).join(' '));
+assert.equal(wp.length,11);assert(Math.abs(wp[3].heading-90)<1);
+assert.equal(C2.rateWeather({crossGust:42,gust:45,snow:0,precip:0,temp:50}).level,2);
+assert.equal(C2.rateWeather({crossGust:10,gust:15,snow:0,precip:0.02,temp:31}).level,2);
+assert.equal(C2.rateWeather({crossGust:10,gust:15,snow:0,precip:0,temp:60,vis:20000}).level,0);
+console.log('WEATHER OK');
+}

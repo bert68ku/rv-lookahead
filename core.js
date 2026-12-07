@@ -189,6 +189,46 @@
     return { min_latitude: a - dLat, max_latitude: b + dLat, min_longitude: c - dLon, max_longitude: d + dLon };
   }
 
+  // Compass bearing in degrees from a to b ([lon,lat]).
+  function bearing(a, b) {
+    const y = Math.sin(toRad(b[0] - a[0])) * Math.cos(toRad(b[1]));
+    const x = Math.cos(toRad(a[1])) * Math.sin(toRad(b[1])) - Math.sin(toRad(a[1])) * Math.cos(toRad(b[1])) * Math.cos(toRad(b[0] - a[0]));
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  }
+
+  // Part of a wind blowing across the road. windFrom is the direction the wind comes FROM.
+  function crosswind(speed, windFrom, heading) {
+    return Math.abs(speed * Math.sin(toRad(windFrom - heading)));
+  }
+
+  // Points every stepH hours of (paced) driving from startIdx to the end of the route.
+  function weatherPoints(coords, time, startIdx, pace, stepH, maxN) {
+    const t0 = time[startIdx], end = time[time.length - 1];
+    const out = [];
+    for (let h = 0; out.length < maxN; h += stepH) {
+      const t = t0 + h * 3600 / pace;
+      const last = t >= end;
+      const i = indexAtTime(time, Math.min(t, end));
+      const j = Math.min(coords.length - 1, i + 5), k = Math.max(0, i - 5);
+      out.push({ idx: i, hrs: (time[i] - t0) * pace / 3600, heading: bearing(coords[k], coords[j]) });
+      if (last) break;
+    }
+    return out;
+  }
+
+  // Rate one hour of weather for a high-profile rig. Thresholds are common towing guidance, not an official standard.
+  function rateWeather(w) {
+    const notes = [];
+    let level = 0;
+    if (w.crossGust >= 40 || w.gust >= 50) { level = 2; notes.push('Crosswind gusts ' + Math.round(w.crossGust) + ' mph'); }
+    else if (w.crossGust >= 25 || w.gust >= 40) { level = Math.max(level, 1); notes.push('Crosswind gusts ' + Math.round(w.crossGust) + ' mph'); }
+    if (w.snow > 0) { level = Math.max(level, w.snow >= 1 ? 2 : 1); notes.push('Snow ' + w.snow.toFixed(1) + ' in/h'); }
+    else if (w.precip > 0 && w.temp <= 34) { level = 2; notes.push('Freezing rain or ice risk'); }
+    else if (w.precip >= 0.1) { level = Math.max(level, 1); notes.push('Heavy rain'); }
+    if (w.vis != null && w.vis < 800) { level = Math.max(level, 1); notes.push('Low visibility'); }
+    return { level, notes };
+  }
+
   function orsBody(start, end, rig, avoidHazmat) {
     return {
       coordinates: [start, end],
@@ -224,6 +264,6 @@
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

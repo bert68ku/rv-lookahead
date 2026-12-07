@@ -36,7 +36,7 @@ function rigLine() {
 // ---------- Map ----------
 const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-const lyr = { route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const lyr = { wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
 const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
 const ll = c => [c[1], c[0]];
@@ -268,7 +268,7 @@ $('list').addEventListener('click', e => {
   lyr.camps.eachLayer(m => { if (m._rid === r.id) m.openPopup(); });
   $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 });
-$('refresh').addEventListener('click', searchCamps);
+$('refresh').addEventListener('click', () => { searchCamps(); routeWeather(); });
 
 function reportHtml(r, d) {
   if (d.loading) return '<p class="note">Checking sites...</p>';
@@ -301,6 +301,82 @@ $('stayDate').min = today();
 $('stayDate').addEventListener('change', () => { stay.start = $('stayDate').value || today(); for (const k in reports) delete reports[k]; if (route) searchCamps(); });
 $('stayN').addEventListener('change', () => { stay.nights = +$('stayN').value || 1; for (const k in reports) delete reports[k]; if (route) searchCamps(); });
 
+// ---------- Weather ----------
+// Sources (checked 2026-12-07): open-meteo.com/en/docs, weather.gov/documentation/services-web-alerts,
+// rainviewer.com/api/weather-maps-api.html
+const OM = 'https://api.open-meteo.com/v1/forecast';
+const NWS = 'https://api.weather.gov/alerts/active?point=';
+let radar = null, wxBusy = false;
+const compass = d => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(d / 45) % 8];
+
+async function routeWeather() {
+  if (!route || wxBusy) return;
+  wxBusy = true; $('wxCard').hidden = false;
+  $('wxBody').innerHTML = '<p class="note">Loading forecast along the route...</p>';
+  try {
+    const si = startIndex();
+    const pts = C.weatherPoints(route.coords, route.time, si, pace(), 0.75, 24);
+    const lat = pts.map(p => route.coords[p.idx][1].toFixed(3)).join(','), lon = pts.map(p => route.coords[p.idx][0].toFixed(3)).join(',');
+    const u = `${OM}?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation,snowfall,weather_code,visibility&wind_speed_unit=mph&temperature_unit=fahrenheit&timeformat=unixtime&forecast_days=3`;
+    const r = await fetch(u);
+    if (!r.ok) throw new Error('Forecast failed (' + r.status + '): ' + (await r.text()).slice(0, 120));
+    let j = await r.json(); if (!Array.isArray(j)) j = [j];
+    const now = Date.now() / 1000;
+    const rows = pts.map((p, n) => {
+      const h = j[n] && j[n].hourly; if (!h) return null;
+      const eta = now + p.hrs * 3600;
+      let k = 0; while (k < h.time.length - 1 && h.time[k + 1] <= eta + 1800) k++;
+      const w = { temp: h.temperature_2m[k], wind: h.wind_speed_10m[k], gust: h.wind_gusts_10m[k], dir: h.wind_direction_10m[k],
+        precip: (h.precipitation[k] || 0) / 25.4, snow: (h.snowfall[k] || 0) / 2.54, vis: h.visibility ? h.visibility[k] : null };
+      w.crossGust = C.crosswind(w.gust || 0, w.dir || 0, p.heading);
+      return Object.assign({ p, w, mi: (route.dist[p.idx] - route.dist[si]) / C.MI }, C.rateWeather(w));
+    }).filter(Boolean);
+    lyr.wx.clearLayers();
+    const col = ['#1f8a4c', '#c27a00', '#c0392b'];
+    rows.forEach(x => L.circleMarker(ll(route.coords[x.p.idx]), { radius: 6, color: '#fff', weight: 2, fillColor: col[x.level], fillOpacity: 1 })
+      .bindTooltip(`${etaText(x.p.hrs)}: ${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph` + (x.notes.length ? ' · ' + x.notes.join(', ') : '')).addTo(lyr.wx));
+    const worst = rows.reduce((a, b) => b.level > a.level ? b : a, rows[0] || { level: 0, notes: [] });
+    const head = worst.level === 2 ? `<p class="big bad">Stop-and-wait weather around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>`
+      : worst.level === 1 ? `<p class="big warn">Use caution around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>` : '<p class="big ok">No wind, snow or ice flags on this route.</p>';
+    $('wxBody').innerHTML = head + `<div class="scroll"><table class="stack wx"><thead><tr><th>When</th><th>Mile</th><th>Temp</th><th>Wind</th><th>Crosswind gust</th><th>Flag</th></tr></thead><tbody>` +
+      rows.map(x => `<tr><td>${etaText(x.p.hrs)}</td><td class="n">${Math.round(x.mi)}</td><td class="n">${Math.round(x.w.temp)}°F</td>
+        <td>${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
+        <td class="lv lv${x.level}">${x.notes.length ? esc(x.notes.join(', ')) : 'OK'}</td></tr>`).join('') + '</tbody></table></div>';
+    await routeAlerts(pts, si);
+  } catch (e) { $('wxBody').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+  finally { wxBusy = false; }
+}
+
+async function routeAlerts(pts, si) {
+  // NWS asks for gentle use, so check at most 8 points along the route.
+  const step = Math.max(1, Math.ceil(pts.length / 8));
+  const seen = new Map();
+  for (let n = 0; n < pts.length; n += step) {
+    const c = route.coords[pts[n].idx];
+    try {
+      const r = await fetch(NWS + c[1].toFixed(4) + ',' + c[0].toFixed(4), { headers: { Accept: 'application/geo+json' } });
+      if (!r.ok) continue;
+      for (const f of (await r.json()).features || []) {
+        const a = f.properties; if (!seen.has(a.id)) seen.set(a.id, Object.assign({ at: pts[n].hrs }, a));
+      }
+    } catch { /* one failed point should not hide the rest */ }
+  }
+  const list = [...seen.values()].filter(a => /Extreme|Severe|Moderate/.test(a.severity || ''));
+  $('wxAlerts').innerHTML = list.map(a => `<div class="alert ${a.severity === 'Moderate' ? 'mod' : ''}"><b>${esc(a.event)}</b>${esc(a.headline || '')}<br><span class="note">Near your ~${etaText(a.at)} position · ${esc(a.areaDesc || '')}</span></div>`).join('');
+}
+
+$('radarBtn').addEventListener('click', async () => {
+  const b = $('radarBtn');
+  if (radar) { map.removeLayer(radar); radar = null; b.setAttribute('aria-pressed', 'false'); b.textContent = 'Show radar'; return; }
+  try {
+    const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+    const f = j.radar.past[j.radar.past.length - 1];
+    radar = L.tileLayer(j.host + f.path + '/256/{z}/{x}/{y}/2/1_1.png', { opacity: 0.6, maxNativeZoom: 7, maxZoom: 18, attribution: 'Radar &copy; RainViewer' }).addTo(map);
+    b.setAttribute('aria-pressed', 'true');
+    b.textContent = 'Radar ' + new Date(f.time * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  } catch (e) { status('Radar failed: ' + e.message, true); }
+});
+
 // ---------- Location ----------
 function locate() {
   return new Promise((res, rej) => {
@@ -323,7 +399,7 @@ $('follow').addEventListener('click', () => {
     if (!route) return;
     const si = startIndex(); drawBands(si); summary();
     // Re-search when you have driven 30+ minutes of route since the last search.
-    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) searchCamps(); else renderList();
+    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); } else renderList();
   }, e => status('Location: ' + e.message, true), { enableHighAccuracy: true, maximumAge: 30000 });
   b.setAttribute('aria-pressed', 'true'); b.textContent = 'Following'; status('Following your location. Campgrounds refresh every 30 minutes of driving.');
 });
@@ -362,6 +438,7 @@ $('plan').addEventListener('click', async () => {
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null;
+    routeWeather();
     await searchCamps();
   } catch (e) { status(e.message, true); }
   finally { $('plan').disabled = false; }
@@ -393,6 +470,6 @@ async function connectHelper() {
 }
 rigLine();
 connectHelper();
-if (route && route.coords) { drawRoute(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
+if (route && route.coords) { drawRoute(); routeWeather(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
 else if (!S.key) status('Start in Settings: paste your free OpenRouteService key. Rig size is already filled in.');
 }

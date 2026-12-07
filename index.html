@@ -62,6 +62,9 @@ table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;colo
 td a{color:var(--route)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{height:120px;border-radius:8px;border:1px solid var(--line)}
 .btnlink{display:inline-block;background:var(--sign2);color:#fff;text-decoration:none;font-weight:700;border-radius:8px;padding:10px 14px;justify-self:start}
 .chk-sites{margin-top:4px}
+.wx td.lv{font-weight:800;white-space:nowrap}.lv0{color:var(--ok)}.lv1{color:var(--warn)}.lv2{color:var(--bad)}
+.alert{border-left:5px solid var(--bad);background:var(--bg);padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:14px}.alert.mod{border-color:var(--warn)}
+.alert b{display:block}
 pre,.scroll{overflow-x:auto}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:5.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:5em;margin-inline-start:-5.5em;color:var(--mute)}.stack td:empty{display:none}}
 @media(prefers-reduced-motion:no-preference){.camp{animation:in .25s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
@@ -69,7 +72,7 @@ pre,.scroll{overflow-x:auto}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v8</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v9</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -96,6 +99,14 @@ pre,.scroll{overflow-x:auto}
 
   <section class="card" id="sumCard" hidden>
     <div class="sum" id="sum"></div>
+  </section>
+
+  <section class="card" id="wxCard" hidden>
+    <div class="row" style="align-items:center;margin-bottom:6px"><h2 style="margin:0;font-size:20px;flex:1">Weather on your route</h2>
+      <button type="button" id="radarBtn" aria-pressed="false" style="flex:0 0 auto">Show radar</button></div>
+    <div id="wxAlerts"></div>
+    <div id="wxBody"><p class="note">Plan a route to see the forecast for when you reach each stretch.</p></div>
+    <p class="note">Forecast: Open-Meteo. Alerts: National Weather Service. Radar: RainViewer (last 2 hours, coarse when zoomed in). Wind flags use common towing guidance (caution at 25 mph crosswind gusts, stop and wait at 40), not an official rule.</p>
   </section>
 
   <section class="card" id="resCard" hidden>
@@ -153,8 +164,8 @@ pre,.scroll{overflow-x:auto}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=8"></script>
-<script src="providers.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="core.js?v=9"></script>
+<script src="providers.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
