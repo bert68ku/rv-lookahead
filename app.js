@@ -96,7 +96,7 @@ async function geocode(text) {
   u.searchParams.set('text', text);
   u.searchParams.set('size', '5');
   if (here) { u.searchParams.set('focus.point.lon', here[0]); u.searchParams.set('focus.point.lat', here[1]); }
-  const r = await fetch(u, viaHelper ? { headers: { 'X-App-Token': S.appToken || '' } } : {});
+  const r = await fetch(u, { headers: viaHelper ? { 'X-App-Token': S.appToken || '' } : { Authorization: S.key } });
   if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error('Address search failed (' + r.status + '): ' + t.slice(0, 160) + (r.status === 401 || r.status === 403 ? ' Check the key in Settings (no spaces).' : '')); }
   const j = await r.json();
   return (j.features || []).map(f => ({ label: f.properties.label, pt: f.geometry.coordinates }));
