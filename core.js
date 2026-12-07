@@ -245,6 +245,14 @@
     return polys.some(rings => inRing(pt, rings[0]) && !rings.slice(1).some(h => inRing(pt, h)));
   }
 
+  // Point `m` meters from pt ([lon,lat]) on compass bearing brg.
+  function offset(pt, brg, m) {
+    const d = m / R, b = toRad(brg), la = toRad(pt[1]), lo = toRad(pt[0]);
+    const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+    return [lo2 * 180 / Math.PI, la2 * 180 / Math.PI];
+  }
+
   function orsBody(start, end, rig, avoidHazmat) {
     return {
       coordinates: [start, end],
@@ -280,6 +288,6 @@
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

@@ -36,7 +36,7 @@ function rigLine() {
 // ---------- Map ----------
 const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-const lyr = { alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const lyr = { future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
 const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
 const ll = c => [c[1], c[0]];
@@ -343,6 +343,7 @@ async function routeWeather() {
         <td>${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
         <td class="lv lv${x.level}">${x.notes.length ? esc(x.notes.join(', ')) : 'OK'}</td></tr>`).join('') + '</tbody></table></div>';
     drawHazards(rows);
+    futureWx(pts).catch(e => { $('futNote').textContent = 'Forecast map failed: ' + e.message; });
     await routeAlerts(pts, rows);
   } catch (e) { $('wxBody').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
   finally { wxBusy = false; }
@@ -415,17 +416,65 @@ async function routeAlerts(pts, rows) {
     <span class="note">${o.hits.length ? `<b>You drive through it about ${etaText(o.hits[0].p.hrs)}.</b> ` : 'Near your route, not active where you will be. '}In effect ${esc(o.win)}. ${o.hasArea ? '' : 'No map area published. '}${esc(o.a.areaDesc || '')}</span></div>`).join('');
 }
 
+// Radar loop: RainViewer's past frames (10 min apart, last 2 h). The free API allows
+// 100 requests a minute per device and zoom 7 at most, so the loop uses the last 6 frames.
+let radarFrames = [], radarTimer = null, radarI = 0;
+function stopRadar() {
+  clearInterval(radarTimer); radarTimer = null;
+  radarFrames.forEach(f => map.removeLayer(f.layer)); radarFrames = [];
+  $('radarBtn').setAttribute('aria-pressed', 'false'); $('radarBtn').textContent = 'Play radar';
+}
 $('radarBtn').addEventListener('click', async () => {
-  const b = $('radarBtn');
-  if (radar) { map.removeLayer(radar); radar = null; b.setAttribute('aria-pressed', 'false'); b.textContent = 'Show radar'; return; }
+  if (radarTimer) return stopRadar();
   try {
     const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
-    const f = j.radar.past[j.radar.past.length - 1];
-    radar = L.tileLayer(j.host + f.path + '/256/{z}/{x}/{y}/2/1_1.png', { opacity: 0.6, maxNativeZoom: 7, maxZoom: 18, attribution: 'Radar &copy; RainViewer' }).addTo(map);
-    b.setAttribute('aria-pressed', 'true');
-    b.textContent = 'Radar ' + new Date(f.time * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  } catch (e) { status('Radar failed: ' + e.message, true); }
+    radarFrames = j.radar.past.slice(-6).map(f => ({ time: f.time,
+      layer: L.tileLayer(j.host + f.path + '/256/{z}/{x}/{y}/2/1_1.png', { opacity: 0, maxNativeZoom: 7, maxZoom: 18, attribution: 'Radar &copy; RainViewer' }).addTo(map) }));
+    radarI = 0;
+    const show = () => {
+      radarFrames.forEach((f, k) => f.layer.setOpacity(k === radarI ? 0.65 : 0));
+      const f = radarFrames[radarI];
+      $('radarBtn').textContent = 'Radar ' + new Date(f.time * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + ' (tap to stop)';
+      radarI = (radarI + 1) % radarFrames.length;
+    };
+    show(); radarTimer = setInterval(show, 800);
+    $('radarBtn').setAttribute('aria-pressed', 'true');
+  } catch (e) { status('Radar failed: ' + e.message, true); stopRadar(); }
 });
+
+// Forecast map: model forecast (Open-Meteo), not radar. Three points across the route at
+// each check point; a slider steps through the next 12 hours and shows where you will be.
+let fut = null;
+async function futureWx(pts) {
+  const locs = [];
+  pts.forEach(p => { const c = route.coords[p.idx]; locs.push(c, C.offset(c, p.heading + 90, 40000), C.offset(c, p.heading - 90, 40000)); });
+  const u = `${OM}?latitude=${locs.map(c => c[1].toFixed(3)).join(',')}&longitude=${locs.map(c => c[0].toFixed(3)).join(',')}&hourly=precipitation,snowfall,wind_gusts_10m&wind_speed_unit=mph&timeformat=unixtime&forecast_days=2`;
+  const r = await fetch(u);
+  if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 100));
+  let j = await r.json(); if (!Array.isArray(j)) j = [j];
+  fut = { locs, data: j, pts, si: startIndex() };
+  $('futWrap').hidden = false;
+  drawFuture();
+}
+function drawFuture() {
+  if (!fut) return;
+  lyr.future.clearLayers();
+  const h = +$('futH').value;
+  const t = Date.now() / 1000 + h * 3600;
+  $('futLbl').textContent = h === 0 ? 'Now' : `+${h} h · ${new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  fut.locs.forEach((c, n) => {
+    const hr = fut.data[n] && fut.data[n].hourly; if (!hr) return;
+    let k = 0; while (k < hr.time.length - 1 && hr.time[k + 1] <= t) k++;
+    const rain = (hr.precipitation[k] || 0) / 25.4, snow = (hr.snowfall[k] || 0) / 2.54, g = hr.wind_gusts_10m[k] || 0;
+    if (rain >= 0.01 || snow > 0) L.circle(ll(c), { radius: 14000 + Math.min(rain, 0.5) * 50000, stroke: false, fillColor: snow > 0 ? '#8e44ad' : '#2e86de', fillOpacity: Math.min(0.75, 0.25 + rain * 2 + snow) })
+      .bindTooltip(snow > 0 ? `Snow ${snow.toFixed(1)} in/h` : `Rain ${rain.toFixed(2)} in/h`).addTo(lyr.future);
+    if (g >= 30) L.marker(ll(c), { icon: L.divIcon({ className: 'gust', html: Math.round(g), iconSize: [30, 20] }) }).bindTooltip(`Gusts ${Math.round(g)} mph`).addTo(lyr.future);
+  });
+  // Where you will be at that time.
+  const idx = C.indexAtTime(route.time, route.time[fut.si] + h * 3600 / pace());
+  L.circleMarker(ll(route.coords[idx]), { radius: 10, color: '#1e6fd9', weight: 4, fillColor: '#fff', fillOpacity: 1 }).bindTooltip('You, about ' + $('futLbl').textContent, { permanent: true, direction: 'right', className: 'hz' }).addTo(lyr.future);
+}
+$('futH').addEventListener('input', drawFuture);
 
 // ---------- Location ----------
 function locate() {

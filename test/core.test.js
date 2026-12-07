@@ -46,3 +46,4 @@ assert(C3.inGeom([1.5,1.5],sq));assert(!C3.inGeom([0.7,0.7],sq));assert(!C3.inGe
 assert(C3.inGeom([5.5,5.5],{type:'MultiPolygon',coordinates:[sq.coordinates,[[[5,5],[6,5],[6,6],[5,6],[5,5]]]]}));
 console.log('POLY OK');
 }
+{const C4=require('../core.js');const assert=require('assert');const o=C4.offset([-100,39],90,10000);assert(Math.abs(C4.hav([-100,39],o)-10000)<5);assert(Math.abs(C4.bearing([-100,39],o)-90)<0.5);console.log('OFFSET OK');}
