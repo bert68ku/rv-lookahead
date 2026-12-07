@@ -9,7 +9,7 @@
 // Plain variable:
 //   ALLOWED_ORIGIN e.g. https://bert68ku.github.io
 
-const ORS = 'https://api.openrouteservice.org';
+const ORS = 'https://api.heigit.org';
 const RIDB = 'https://ridb.recreation.gov/api/v1';
 const RG = 'https://www.recreation.gov';
 const CF = 'https://api.campflare.com/v2';
@@ -42,12 +42,12 @@ export default {
       // ---- OpenRouteService passthrough (keeps the key off the phone) ----
       if (p === '/ors/route' && req.method === 'POST') {
         need(env.ORS_KEY, 'ORS_KEY');
-        const r = await fetch(ORS + '/v2/directions/driving-hgv/geojson', { method: 'POST', headers: { Authorization: env.ORS_KEY, 'Content-Type': 'application/json' }, body: await req.text() });
+        const r = await fetch(ORS + '/openrouteservice/v2/directions/driving-hgv/geojson', { method: 'POST', headers: { Authorization: env.ORS_KEY, 'Content-Type': 'application/json' }, body: await req.text() });
         return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
       if (p === '/ors/geocode') {
         need(env.ORS_KEY, 'ORS_KEY');
-        const u = new URL(ORS + '/geocode/search');
+        const u = new URL(ORS + '/pelias/v1/search');
         for (const [k, v] of q) if (k !== 'api_key') u.searchParams.set(k, v);
         u.searchParams.set('api_key', env.ORS_KEY);
         const r = await fetch(u);

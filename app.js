@@ -4,7 +4,7 @@ const C = window.RVCore;
 const P = window.RVProviders;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const ORS = 'https://api.openrouteservice.org';
+const ORS = 'https://api.heigit.org';
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 // Defaults: 2026 Brinkley Model G 3970 behind an F-350 DRW. Height has 2 in of margin over the 13'4" spec.
@@ -92,7 +92,7 @@ function summary() {
 async function geocode(text) {
   const viaHelper = helperOn() && P.helper.caps.ors;
   if (!S.key && !viaHelper) throw new Error('Add your OpenRouteService key in Settings first.');
-  const u = new URL(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/geocode' : ORS + '/geocode/search');
+  const u = new URL(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/geocode' : ORS + '/pelias/v1/search');
   if (!viaHelper) u.searchParams.set('api_key', S.key);
   u.searchParams.set('text', text);
   u.searchParams.set('size', '5');
@@ -105,7 +105,7 @@ async function geocode(text) {
 
 async function getRoute(a, b) {
   const viaHelper = helperOn() && P.helper.caps.ors;
-  const r = await fetch(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/route' : ORS + '/v2/directions/driving-hgv/geojson', {
+  const r = await fetch(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/route' : ORS + '/openrouteservice/v2/directions/driving-hgv/geojson', {
     method: 'POST', headers: viaHelper ? { 'X-App-Token': S.appToken || '', 'Content-Type': 'application/json' } : { 'Authorization': S.key, 'Content-Type': 'application/json' },
     body: JSON.stringify(C.orsBody(a, b, rig(), S.hazmat)),
   });
@@ -342,7 +342,7 @@ async function find(inputId, ulId, pick) {
 $('testKey').addEventListener('click', async () => {
   const k = $('sKey').value.trim(); const out = $('keyMsg'); out.textContent = 'Testing...';
   try {
-    const r = await fetch(ORS + '/geocode/search?size=1&text=Denver&api_key=' + encodeURIComponent(k));
+    const r = await fetch(ORS + '/pelias/v1/search?size=1&text=Denver&api_key=' + encodeURIComponent(k));
     const t = await r.text();
     out.textContent = r.ok ? 'Key works.' : 'Key failed (' + r.status + '): ' + t.slice(0, 160);
   } catch (e) { out.textContent = 'Could not reach OpenRouteService: ' + e.message; }
