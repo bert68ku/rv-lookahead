@@ -229,6 +229,22 @@
     return { level, notes };
   }
 
+  // Point-in-polygon for GeoJSON Polygon / MultiPolygon. pt is [lon,lat].
+  function inRing(pt, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  function inGeom(pt, g) {
+    if (!g) return false;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : g.type === 'GeometryCollection' ? null : [];
+    if (polys === null) return g.geometries.some(x => inGeom(pt, x));
+    return polys.some(rings => inRing(pt, rings[0]) && !rings.slice(1).some(h => inRing(pt, h)));
+  }
+
   function orsBody(start, end, rig, avoidHazmat) {
     return {
       coordinates: [start, end],
@@ -264,6 +280,6 @@
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

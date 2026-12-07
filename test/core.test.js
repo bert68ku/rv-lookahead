@@ -39,3 +39,10 @@ assert.equal(C2.rateWeather({crossGust:10,gust:15,snow:0,precip:0.02,temp:31}).l
 assert.equal(C2.rateWeather({crossGust:10,gust:15,snow:0,precip:0,temp:60,vis:20000}).level,0);
 console.log('WEATHER OK');
 }
+{
+const C3=require('../core.js');const assert=require('assert');
+const sq={type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]],[[0.5,0.5],[1,0.5],[1,1],[0.5,1],[0.5,0.5]]]};
+assert(C3.inGeom([1.5,1.5],sq));assert(!C3.inGeom([0.7,0.7],sq));assert(!C3.inGeom([3,1],sq));
+assert(C3.inGeom([5.5,5.5],{type:'MultiPolygon',coordinates:[sq.coordinates,[[[5,5],[6,5],[6,6],[5,6],[5,5]]]]}));
+console.log('POLY OK');
+}

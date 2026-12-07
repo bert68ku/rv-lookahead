@@ -36,7 +36,7 @@ function rigLine() {
 // ---------- Map ----------
 const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-const lyr = { wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const lyr = { alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
 const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
 const ll = c => [c[1], c[0]];
@@ -342,27 +342,77 @@ async function routeWeather() {
       rows.map(x => `<tr><td>${etaText(x.p.hrs)}</td><td class="n">${Math.round(x.mi)}</td><td class="n">${Math.round(x.w.temp)}°F</td>
         <td>${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
         <td class="lv lv${x.level}">${x.notes.length ? esc(x.notes.join(', ')) : 'OK'}</td></tr>`).join('') + '</tbody></table></div>';
-    await routeAlerts(pts, si);
+    drawHazards(rows);
+    await routeAlerts(pts, rows);
   } catch (e) { $('wxBody').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
   finally { wxBusy = false; }
 }
 
-async function routeAlerts(pts, si) {
-  // NWS asks for gentle use, so check at most 8 points along the route.
-  const step = Math.max(1, Math.ceil(pts.length / 8));
+// Forecast hazards: color the route between check points, labelled with when you get there.
+function drawHazards(rows) {
+  lyr.haz.clearLayers();
+  const col = ['', '#c27a00', '#c0392b'];
+  let lastKey = '';
+  rows.forEach((x, n) => {
+    const nx = rows[n + 1];
+    if (!x.level || !nx) { lastKey = ''; return; }
+    const seg = route.coords.slice(x.p.idx, nx.p.idx + 1).map(ll);
+    const key = x.level + x.notes.join();
+    const line = L.polyline(seg, { color: col[x.level], weight: 12, opacity: .55, lineCap: 'butt' })
+      .bindPopup(`<b>${esc(x.notes.join(', '))}</b><br>You arrive about ${etaText(x.p.hrs)}<br>${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph, crosswind ${Math.round(x.w.crossGust)} mph`).addTo(lyr.haz);
+    if (key !== lastKey) line.bindTooltip(`${etaText(x.p.hrs)} · ${esc(x.notes[0])}`, { permanent: true, direction: 'top', className: 'hz' });
+    lastKey = key;
+  });
+}
+
+// NWS alerts: draw each area (its own polygon, or its forecast zones when it has none),
+// then flag the route where you will be inside it while it is in effect.
+const zoneCache = new Map();
+async function zoneGeom(url) {
+  if (zoneCache.has(url)) return zoneCache.get(url);
+  try { const r = await fetch(url, { headers: { Accept: 'application/geo+json' } }); const g = r.ok ? (await r.json()).geometry : null; zoneCache.set(url, g); return g; }
+  catch { return null; }
+}
+
+async function routeAlerts(pts, rows) {
+  lyr.alerts.clearLayers();
+  const step = Math.max(1, Math.ceil(pts.length / 8));   // NWS asks for gentle use
   const seen = new Map();
   for (let n = 0; n < pts.length; n += step) {
     const c = route.coords[pts[n].idx];
     try {
       const r = await fetch(NWS + c[1].toFixed(4) + ',' + c[0].toFixed(4), { headers: { Accept: 'application/geo+json' } });
       if (!r.ok) continue;
-      for (const f of (await r.json()).features || []) {
-        const a = f.properties; if (!seen.has(a.id)) seen.set(a.id, Object.assign({ at: pts[n].hrs }, a));
-      }
+      for (const f of (await r.json()).features || []) if (!seen.has(f.properties.id)) seen.set(f.properties.id, f);
     } catch { /* one failed point should not hide the rest */ }
   }
-  const list = [...seen.values()].filter(a => /Extreme|Severe|Moderate/.test(a.severity || ''));
-  $('wxAlerts').innerHTML = list.map(a => `<div class="alert ${a.severity === 'Moderate' ? 'mod' : ''}"><b>${esc(a.event)}</b>${esc(a.headline || '')}<br><span class="note">Near your ~${etaText(a.at)} position · ${esc(a.areaDesc || '')}</span></div>`).join('');
+  const sevCol = { Extreme: '#7b1fa2', Severe: '#c0392b', Moderate: '#c27a00', Minor: '#c9a400' };
+  const now = Date.now();
+  const out = [];
+  let zoneFetches = 0;
+  for (const f of seen.values()) {
+    const a = f.properties;
+    let geoms = f.geometry ? [f.geometry] : [];
+    if (!geoms.length) for (const z of (a.affectedZones || []).slice(0, 6)) { if (zoneFetches++ > 24) break; const g = await zoneGeom(z); if (g) geoms.push(g); }
+    const t0 = Date.parse(a.onset || a.effective) || now, t1 = Date.parse(a.ends || a.expires) || now + 864e5;
+    const hits = rows.filter(x => { const eta = now + x.p.hrs * 3600e3; return eta >= t0 && eta <= t1 && geoms.some(g => C.inGeom(route.coords[x.p.idx], g)); });
+    const color = sevCol[a.severity] || '#6b7a72';
+    const win = `${new Date(t0).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} to ${new Date(t1).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
+    const pop = `<b>${esc(a.event)}</b><br>${esc(a.headline || '')}<br>In effect ${esc(win)}<br>` +
+      (hits.length ? `<b>You are inside it about ${etaText(hits[0].p.hrs)}</b>` : 'Not active where you will be when you pass') +
+      (a.instruction ? `<br><span style="font-size:12px">${esc(a.instruction.slice(0, 300))}</span>` : '');
+    geoms.forEach(g => L.geoJSON(g, { style: { color, weight: 2, fillColor: color, fillOpacity: .15 } }).bindPopup(pop).addTo(lyr.alerts));
+    if (hits.length) {
+      const i0 = hits[0].p.idx, i1 = hits[hits.length - 1].p.idx;
+      const seg = route.coords.slice(Math.max(0, i0 - 20), Math.min(route.coords.length, i1 + 21)).map(ll);
+      L.polyline(seg, { color, weight: 6, dashArray: '10 8', opacity: 1 }).bindPopup(pop)
+        .bindTooltip(`${etaText(hits[0].p.hrs)} · ${esc(a.event)}`, { permanent: true, direction: 'bottom', className: 'hz' }).addTo(lyr.alerts);
+    }
+    out.push({ a, hits, win, color, hasArea: geoms.length > 0 });
+  }
+  out.sort((x, y) => (y.hits.length > 0) - (x.hits.length > 0));
+  $('wxAlerts').innerHTML = out.map(o => `<div class="alert" style="border-color:${o.color}"><b>${esc(o.a.event)}</b>${esc(o.a.headline || '')}<br>
+    <span class="note">${o.hits.length ? `<b>You drive through it about ${etaText(o.hits[0].p.hrs)}.</b> ` : 'Near your route, not active where you will be. '}In effect ${esc(o.win)}. ${o.hasArea ? '' : 'No map area published. '}${esc(o.a.areaDesc || '')}</span></div>`).join('');
 }
 
 $('radarBtn').addEventListener('click', async () => {
