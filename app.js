@@ -95,10 +95,10 @@ async function geocode(text) {
   const u = new URL(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/geocode' : ORS + '/geocode/search');
   if (!viaHelper) u.searchParams.set('api_key', S.key);
   u.searchParams.set('text', text);
-  u.searchParams.set('boundary.country', 'USA,CAN'); u.searchParams.set('size', '5');
+  u.searchParams.set('size', '5');
   if (here) { u.searchParams.set('focus.point.lon', here[0]); u.searchParams.set('focus.point.lat', here[1]); }
   const r = await fetch(u, viaHelper ? { headers: { 'X-App-Token': S.appToken || '' } } : {});
-  if (!r.ok) throw new Error('Address search failed (' + r.status + ').');
+  if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error('Address search failed (' + r.status + '): ' + t.slice(0, 160) + (r.status === 401 || r.status === 403 ? ' Check the key in Settings (no spaces).' : '')); }
   const j = await r.json();
   return (j.features || []).map(f => ({ label: f.properties.label, pt: f.geometry.coordinates }));
 }
@@ -339,6 +339,14 @@ async function find(inputId, ulId, pick) {
   try { status('Searching...'); const hits = await geocode(q); hitList($(ulId), hits, pick); status(hits.length ? 'Pick a match.' : 'No match. Try adding the state.'); }
   catch (e) { status(e.message, true); }
 }
+$('testKey').addEventListener('click', async () => {
+  const k = $('sKey').value.trim(); const out = $('keyMsg'); out.textContent = 'Testing...';
+  try {
+    const r = await fetch(ORS + '/geocode/search?size=1&text=Denver&api_key=' + encodeURIComponent(k));
+    const t = await r.text();
+    out.textContent = r.ok ? 'Key works.' : 'Key failed (' + r.status + '): ' + t.slice(0, 160);
+  } catch (e) { out.textContent = 'Could not reach OpenRouteService: ' + e.message; }
+});
 $('findTo').addEventListener('click', () => find('to', 'toHits', h => { toPt = h.pt; $('to').value = h.label; status('Destination set. Tap Plan.'); }));
 $('to').addEventListener('keydown', e => { if (e.key === 'Enter') $('findTo').click(); });
 $('from').addEventListener('keydown', e => { if (e.key === 'Enter') find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; }); });
@@ -369,7 +377,7 @@ $('openSet').addEventListener('click', () => {
 });
 $('setForm').addEventListener('submit', e => {
   if (e.submitter && e.submitter.value !== 'save') return;
-  for (const [id, k] of Object.entries(F)) { const v = $(id).value.trim(); S[k] = ['key', 'hours', 'helperUrl', 'appToken'].includes(k) ? v : (v === '' ? DEF[k] : +v); }
+  for (const [id, k] of Object.entries(F)) { const v = $(id).value.replace(/\s+/g, k === 'hours' ? ' ' : '').trim(); S[k] = ['key', 'hours', 'helperUrl', 'appToken'].includes(k) ? v : (v === '' ? DEF[k] : +v); }
   if (!hoursList().length) S.hours = DEF.hours;
   S.hazmat = $('sHaz').checked; S.hide = $('sHide').checked;
   store.set('settings', S);

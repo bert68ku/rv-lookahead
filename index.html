@@ -129,7 +129,7 @@ pre,.scroll{overflow-x:auto}
     <h2 style="margin:0 0 4px;font-size:22px">Settings</h2>
     <p class="note">Saved on this phone only. Nothing is sent anywhere except the route and map requests.</p>
     <label for="sKey">OpenRouteService API key</label>
-    <input id="sKey" autocomplete="off" spellcheck="false">
+    <div class="row"><input id="sKey" autocomplete="off" spellcheck="false"><button type="button" id="testKey">Test key</button></div><p class="note" id="keyMsg" aria-live="polite"></p>
     <p class="note">Free key: sign up at <a href="https://openrouteservice.org/dev/#/signup" target="_blank" rel="noopener">openrouteservice.org</a>, then copy the "Basic" token. Free tier allows about 2,000 routes a day.</p>
     <div class="grid2">
       <div><label for="sH">Height (ft, decimal)</label><input id="sH" type="number" step="0.1" inputmode="decimal"></div>
