@@ -75,13 +75,16 @@
     return { a: Math.max(a, startIdx), b };
   }
 
+  // Bounding boxes are far cheaper for Overpass than an `around` polyline, which timed out
+  // (502) on long routes. Cover the route in short chunks, then filter by real distance later.
   function overpassQuery(points, radiusM) {
-    const poly = points.map(p => p[1].toFixed(5) + ',' + p[0].toFixed(5)).join(',');
-    const a = `(around:${Math.round(radiusM)},${poly})`;
-    return `[out:json][timeout:60];(` +
-      `nwr["tourism"="camp_site"]${a};` +
-      `nwr["tourism"="caravan_site"]${a};` +
-      `);out center tags;`;
+    const parts = [];
+    for (let i = 0; i < points.length; i += 8) {
+      const b = bboxOf(points.slice(i, i + 9), radiusM);
+      const bb = `(${b.min_latitude.toFixed(4)},${b.min_longitude.toFixed(4)},${b.max_latitude.toFixed(4)},${b.max_longitude.toFixed(4)})`;
+      parts.push(`nwr["tourism"~"^(camp_site|caravan_site)$"]${bb};`);
+    }
+    return `[out:json][timeout:90];(${parts.join('')});out center tags;`;
   }
 
   const FED = /(forest service|usfs|national park service|\bnps\b|bureau of land management|\bblm\b|corps of engineers|usace|fish and wildlife|bureau of reclamation|tennessee valley)/i;

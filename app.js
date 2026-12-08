@@ -116,13 +116,17 @@ async function getRoute(a, b) {
 async function overpass(q) {
   let last;
   for (const ep of OVERPASS) {
-    try {
-      const r = await fetch(ep, { method: 'POST', body: new URLSearchParams({ data: q }) });
-      if (r.ok) return (await r.json()).elements || [];
-      last = new Error('Campground search busy (' + r.status + ')');
-    } catch (e) { last = e; }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await fetch(ep, { method: 'POST', body: new URLSearchParams({ data: q }) });
+        if (r.ok) return (await r.json()).elements || [];
+        last = new Error('Campground search busy (' + r.status + ')');
+        if (![429, 502, 503, 504].includes(r.status)) break;
+      } catch (e) { last = e; }
+      await new Promise(res => setTimeout(res, 2500));
+    }
   }
-  throw last || new Error('Campground search failed');
+  throw new Error((last && last.message || 'Campground search failed') + '. The free map servers are overloaded. Tap Refresh campgrounds in a minute.');
 }
 
 // ---------- Search along route ----------
@@ -138,7 +142,7 @@ async function searchCamps() {
   $('refresh').disabled = true;
   try {
     const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI));
-    results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig());
+    results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig()).filter(r => r.offMi <= +S.radiusMi);
     if (helperOn() && P.helper.caps.campflare) {
       status('Checking live availability for ' + stayLabel() + '...');
       try { results = mergeLive(results, await liveSearch(si, bands, win)); }
