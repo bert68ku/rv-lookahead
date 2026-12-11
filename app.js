@@ -26,6 +26,11 @@ const helperOn = () => !!(P.helper.url && !P.helper.caps.error && P.helper.caps.
 const rig = () => ({ heightFt: +S.heightFt, widthFt: +S.widthFt, trailerFt: +S.trailerFt, totalFt: +S.totalFt, weightLb: +S.weightLb });
 const pace = () => 1 + (+S.pacePct || 0) / 100;
 const hoursList = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
+// Busy bar: shows what is running right now, in both the trip card and the results card.
+const busy = (msg) => {
+  for (const id of ['busy', 'busy2']) { const el = $(id); el.hidden = !msg; el.querySelector('span').textContent = msg || ''; }
+  if (msg && route) $('resCard').hidden = false;
+};
 const status = (msg, err) => { const el = $('status'); el.textContent = msg; el.className = err ? 'note err' : 'note'; };
 const ftIn = f => { const i = Math.round(f * 12); return Math.floor(i / 12) + "'" + (i % 12) + '"'; };
 
@@ -138,13 +143,17 @@ async function searchCamps() {
   drawBands(si); summary();
   if (win.b <= win.a) { status('You are within ' + hoursList()[0] + ' hours of the destination. Nothing further to look ahead at.'); results = []; renderList(); return; }
   const pts = C.sample(route.coords, win.a, win.b, 3000);
-  status('Looking for campgrounds along ' + Math.round((route.dist[win.b] - route.dist[win.a]) / C.MI) + ' miles of route...');
+  const miles = Math.round((route.dist[win.b] - route.dist[win.a]) / C.MI);
+  status('Looking for campgrounds along ' + miles + ' miles of route...');
+  busy(`Searching campgrounds along ${miles} miles of route` + (helperOn() && P.helper.caps.campflare ? ' (step 1 of 2)' : '') + '...');
+  $('list').innerHTML = '<p class="note">Searching...</p>';
   $('refresh').disabled = true;
   try {
     const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI));
     results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig()).filter(r => r.offMi <= +S.radiusMi);
     if (helperOn() && P.helper.caps.campflare) {
       status('Checking live availability for ' + stayLabel() + '...');
+      busy('Checking which sites are open ' + stayLabel() + ' and fit your rig (step 2 of 2)...');
       try { results = mergeLive(results, await liveSearch(si, bands, win)); }
       catch (e) { status('Live availability search failed: ' + e.message, true); }
     }
@@ -154,8 +163,8 @@ async function searchCamps() {
     status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} with an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
     if (!curBand || !bands.some(b => b.h === curBand)) curBand = bands[0].h;
     renderList();
-  } catch (e) { status(e.message, true); }
-  finally { $('refresh').disabled = false; }
+  } catch (e) { status(e.message, true); $('list').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+  finally { $('refresh').disabled = false; busy(''); }
 }
 
 function stayLabel() {
@@ -538,14 +547,14 @@ $('plan').addEventListener('click', async () => {
     if (!toPt) return status('Pick a destination first.', true);
     let a = fromPt;
     if (!a) { if ($('from').value.trim()) { await find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; $('plan').click(); }); return; } a = here || await locate(); }
-    status('Planning an RV-safe route...'); $('plan').disabled = true;
+    status('Planning an RV-safe route...'); busy('Planning an RV-safe route for your rig...'); $('plan').disabled = true;
     const r = await getRoute(a, toPt);
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null;
     routeWeather();
     await searchCamps();
-  } catch (e) { status(e.message, true); }
+  } catch (e) { status(e.message, true); busy(''); }
   finally { $('plan').disabled = false; }
 });
 

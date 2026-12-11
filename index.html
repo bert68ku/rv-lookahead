@@ -65,6 +65,9 @@ td a{color:var(--route)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{hei
 .wx td.lv{font-weight:800;white-space:nowrap}.lv0{color:var(--ok)}.lv1{color:var(--warn)}.lv2{color:var(--bad)}
 .alert{border-left:5px solid var(--bad);background:var(--bg);padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:14px}.alert.mod{border-color:var(--warn)}
 .alert b{display:block}
+.busy{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--bg);font-weight:700;font-size:15px}.busy[hidden]{display:none}
+.busy i{flex:none;width:20px;height:20px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--sign2);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 .num{display:inline-block;min-width:30px;color:#fff;border-radius:6px;padding:0 6px;margin-right:4px;font-weight:800;text-align:center}
 .pin span{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;border:2px solid #fff;color:#fff;font:800 13px Overpass,sans-serif;box-shadow:0 1px 3px #0006}
 .gust{background:#c0392b;color:#fff;font:800 12px Overpass,sans-serif;border-radius:4px;text-align:center;line-height:20px}
@@ -76,7 +79,7 @@ pre,.scroll{overflow-x:auto}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v13</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v14</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -96,6 +99,7 @@ pre,.scroll{overflow-x:auto}
       <button type="button" class="go" id="plan" style="flex:1">Plan RV-safe route</button>
       <button type="button" id="follow" aria-pressed="false">Follow me</button>
     </div>
+    <div class="busy" id="busy" hidden role="status" aria-live="polite"><i></i><span></span></div>
     <p class="note" id="status">Enter a destination. Your API key and rig size live in Settings, on this device only.</p>
   </section>
 
@@ -119,6 +123,7 @@ pre,.scroll{overflow-x:auto}
       <div><label for="stayDate">Stay starting</label><input type="date" id="stayDate"></div>
       <div style="flex:0 1 120px"><label for="stayN">Nights</label><select id="stayN"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>7</option></select></div>
     </div>
+    <div class="busy" id="busy2" hidden role="status" aria-live="polite"><i></i><span></span></div>
     <div class="tabs" id="tabs"></div>
     <div id="list"></div>
     <div class="more" id="more"></div>
@@ -169,8 +174,8 @@ pre,.scroll{overflow-x:auto}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=13"></script>
-<script src="providers.js?v=13"></script>
-<script src="app.js?v=13"></script>
+<script src="core.js?v=14"></script>
+<script src="providers.js?v=14"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
