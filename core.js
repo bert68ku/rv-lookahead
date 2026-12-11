@@ -256,6 +256,58 @@
     return [lo2 * 180 / Math.PI, la2 * 180 / Math.PI];
   }
 
+  // Group the route's steps into the roads you drive, from startIdx on.
+  function roadSummary(steps, time, dist, startIdx, pace) {
+    const out = [];
+    const t0 = time[startIdx];
+    for (const st of steps || []) {
+      const [a, b] = st.wp || [0, 0];
+      if (b <= startIdx) continue;
+      const name = (st.name && st.name !== '-') ? st.name : '';
+      const last = out[out.length - 1];
+      if (last && (last.name === name || !name)) { last.b = b; continue; }
+      out.push({ name: name || 'Local road', a: Math.max(a, startIdx), b, instruction: st.instruction, exit: st.exit });
+    }
+    return out.map(r => ({ ...r, miles: (dist[r.b] - dist[r.a]) / MI, hStart: (time[r.a] - t0) * pace / 3600, hEnd: (time[r.b] - t0) * pace / 3600 }))
+      .filter(r => r.miles >= 0.3 || r === out[out.length - 1]);
+  }
+
+  // Chunks of route, each with a bounding box well under TomTom's 10,000 km2 limit.
+  function routeBoxes(coords, i0, i1, chunkM, padM) {
+    const boxes = [];
+    let start = i0, acc = 0;
+    for (let i = i0 + 1; i <= i1; i++) {
+      acc += hav(coords[i - 1], coords[i]);
+      if (acc >= chunkM || i === i1) { boxes.push(bboxOf(coords.slice(start, i + 1), padM)); start = i; acc = 0; }
+    }
+    return boxes;
+  }
+
+  // Stops along the route from OpenStreetMap. Tags checked on the OSM wiki:
+  // highway=rest_area|services, amenity=fuel (+ hgv=yes, fuel:diesel, fuel:lpg),
+  // amenity=fast_food, amenity=sanitary_dump_station.
+  function poiQuery(boxes) {
+    const parts = boxes.map(b => {
+      const bb = `(${b.min_latitude.toFixed(4)},${b.min_longitude.toFixed(4)},${b.max_latitude.toFixed(4)},${b.max_longitude.toFixed(4)})`;
+      return `nwr["highway"~"^(rest_area|services)$"]${bb};nwr["amenity"~"^(fuel|fast_food|sanitary_dump_station)$"]${bb};nwr["shop"="gas"]${bb};`;
+    });
+    return `[out:json][timeout:90];(${parts.join('')});out center tags;`;
+  }
+
+  const TRUCK_BRANDS = /love'?s|pilot|flying j|travel ?centers of america|\bta\b|petro|buc-?ee|sapp bros|kwik trip|road ranger|bosselman|boss shop/i;
+  function classifyPoi(t) {
+    if (t.highway === 'rest_area') return 'rest';
+    if (t.highway === 'services') return 'services';
+    if (t.amenity === 'sanitary_dump_station' || t.sanitary_dump_station === 'yes') return 'dump';
+    if (t.amenity === 'fuel') {
+      if (t.hgv === 'yes' || t['fuel:HGV_diesel'] === 'yes' || TRUCK_BRANDS.test((t.brand || '') + ' ' + (t.name || ''))) return 'truck';
+      return 'fuel';
+    }
+    if (t.shop === 'gas') return 'propane';
+    if (t.amenity === 'fast_food') return 'food';
+    return null;
+  }
+
   function orsBody(start, end, rig, avoidHazmat) {
     return {
       coordinates: [start, end],
@@ -283,7 +335,8 @@
     const steps = [];
     for (const seg of f.properties.segments || []) for (const st of seg.steps || []) steps.push(st);
     const tl = buildTimeline(coords, steps);
-    return { coords, time: tl.time, dist: tl.dist, summary: f.properties.summary || {} };
+    return { coords, time: tl.time, dist: tl.dist, summary: f.properties.summary || {},
+      steps: steps.map(st => ({ name: st.name || '', instruction: st.instruction || '', type: st.type, wp: st.way_points, exit: st.exit_number })) };
   }
 
   function fmtHrs(h) {
@@ -291,6 +344,6 @@
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

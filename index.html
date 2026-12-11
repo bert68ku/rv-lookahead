@@ -65,6 +65,11 @@ td a{color:var(--route)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{hei
 .wx td.lv{font-weight:800;white-space:nowrap}.lv0{color:var(--ok)}.lv1{color:var(--warn)}.lv2{color:var(--bad)}
 .alert{border-left:5px solid var(--bad);background:var(--bg);padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:14px}.alert.mod{border-color:var(--warn)}
 .alert b{display:block}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.chip{min-height:36px;padding:4px 10px;border-radius:18px;font-size:14px;border:2px solid var(--c);background:var(--card);color:var(--ink)}
+.chip[aria-pressed=true]{background:var(--c);color:#fff}.chip small{opacity:.8;font-weight:400}
+.tag{display:inline-block;color:#fff;border-radius:4px;padding:0 6px;font-size:12px;font-weight:700;white-space:nowrap}
+.poi span{display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:5px;border:2px solid #fff;color:#fff;font:800 11px Overpass,sans-serif;box-shadow:0 1px 3px #0006}
+#poiList tr{cursor:pointer}
 .busy{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--bg);font-weight:700;font-size:15px}.busy[hidden]{display:none}
 .busy i{flex:none;width:20px;height:20px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--sign2);animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -79,7 +84,7 @@ pre,.scroll{overflow-x:auto}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v14</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v16</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -107,6 +112,21 @@ pre,.scroll{overflow-x:auto}
 
   <section class="card" id="sumCard" hidden>
     <div class="sum" id="sum"></div>
+  </section>
+
+  <section class="card" id="roadCard" hidden>
+    <div class="row" style="align-items:center;margin-bottom:6px"><h2 style="margin:0;font-size:20px;flex:1">Your highways and traffic</h2>
+      <button type="button" id="trafficBtn" aria-pressed="false" style="flex:0 0 auto">Show traffic</button></div>
+    <div id="traffic"></div>
+    <div id="roads"></div>
+    <p class="note">Roads and turns: OpenRouteService. Traffic: TomTom, live now (not a forecast), through your helper.</p>
+  </section>
+
+  <section class="card" id="poiCard" hidden>
+    <h2 style="margin:0 0 6px;font-size:20px">Stops along your route</h2>
+    <div class="chips" id="poiChips"></div>
+    <div id="poiList"></div>
+    <p class="note">From OpenStreetMap, within about a mile of the highway (food and fuel within about half a mile), for the next 8 hours. Truck stop means mapped for big rigs or a truck-stop brand. Check signs for clearance and lane space before you pull in.</p>
   </section>
 
   <section class="card" id="wxCard" hidden>
@@ -174,8 +194,8 @@ pre,.scroll{overflow-x:auto}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=14"></script>
-<script src="providers.js?v=14"></script>
-<script src="app.js?v=14"></script>
+<script src="core.js?v=16"></script>
+<script src="providers.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

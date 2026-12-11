@@ -47,3 +47,15 @@ assert(C3.inGeom([5.5,5.5],{type:'MultiPolygon',coordinates:[sq.coordinates,[[[5
 console.log('POLY OK');
 }
 {const C4=require('../core.js');const assert=require('assert');const o=C4.offset([-100,39],90,10000);assert(Math.abs(C4.hav([-100,39],o)-10000)<5);assert(Math.abs(C4.bearing([-100,39],o)-90)<0.5);console.log('OFFSET OK');}
+{const C5=require('../core.js');const assert=require('assert');
+const co=[];for(let i=0;i<101;i++)co.push([-100+i*0.0116,39]);const tl=C5.buildTimeline(co,[{duration:3600,way_points:[0,10]},{duration:3600,way_points:[10,60]},{duration:3600,way_points:[60,80]},{duration:3600,way_points:[80,100]}]);
+const st=[{name:'Main St',instruction:'Head east',wp:[0,10]},{name:'I 70',instruction:'Merge onto I 70',wp:[10,60]},{name:'-',instruction:'Continue',wp:[60,80]},{name:'US 40',instruction:'Take exit',wp:[80,100]}];
+const rs=C5.roadSummary(st,tl.time,tl.dist,0,1);console.log('roads',rs.map(r=>r.name+':'+r.miles.toFixed(1)+'mi '+r.hStart.toFixed(1)+'-'+r.hEnd.toFixed(1)).join(' | '));
+assert.deepEqual(rs.map(r=>r.name),['Main St','I 70','US 40']);assert(Math.abs(rs[1].hEnd-3)<0.01);
+const bx=C5.routeBoxes(co,0,100,50000,1500);assert(bx.length>=2);bx.forEach(b=>{const w=(b.max_longitude-b.min_longitude)*86, h=(b.max_latitude-b.min_latitude)*111;assert(w*h<10000,'box too big');});
+console.log('ROADS OK',bx.length,'boxes');}
+{const C6=require('../core.js');const assert=require('assert');
+assert.equal(C6.classifyPoi({highway:'rest_area'}),'rest');assert.equal(C6.classifyPoi({amenity:'fuel',brand:"Love's"}),'truck');assert.equal(C6.classifyPoi({amenity:'fuel',hgv:'yes'}),'truck');
+assert.equal(C6.classifyPoi({amenity:'fuel',brand:'Shell'}),'fuel');assert.equal(C6.classifyPoi({amenity:'fast_food'}),'food');assert.equal(C6.classifyPoi({amenity:'sanitary_dump_station'}),'dump');
+assert.equal(C6.classifyPoi({amenity:'fuel',name:'Petro Stopping Center'}),'truck');
+const q=C6.poiQuery([{min_latitude:39,min_longitude:-100,max_latitude:39.1,max_longitude:-99.9}]);assert(q.includes('rest_area|services'));console.log('POI OK');}

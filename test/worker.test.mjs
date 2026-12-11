@@ -17,6 +17,8 @@ globalThis.fetch=async(u,o)=>{u=String(u);calls.push(u);
    '2':{availabilities:jan?{'2027-01-01T00:00:00Z':'Available'}:{'2026-12-31T00:00:00Z':'Available'}},
    '3':{availabilities:jan?{'2027-01-01T00:00:00Z':'Reserved'}:{'2026-12-31T00:00:00Z':'Available'}},
    '4':{availabilities:jan?{'2027-01-01T00:00:00Z':'Available'}:{'2026-12-31T00:00:00Z':'Available'}}}});}
+ if(u.includes('/traffic/incidents/details')){globalThis.ttHdr=o&&o.headers;return Response.json({incidents:[{type:'Feature',geometry:{type:'LineString',coordinates:[[-105,39],[-105.01,39]]},properties:{id:'x1',magnitudeOfDelay:3,delayInSeconds:600,events:[{description:'Accident'}],roadNumbers:['I-70']}}]});}
+ if(u.includes('/traffic/tile/flow/'))return new Response(new Uint8Array([137,80,78,71]),{headers:{'Content-Type':'image/png'}});
  return new Response('nope',{status:404});};
 const env={RIDB_KEY:'k',APP_TOKEN:'tok',ALLOWED_ORIGIN:'https://bert68ku.github.io'};
 const ctx={waitUntil(){}};
@@ -31,4 +33,12 @@ assert.deepEqual(d.counts,{sites:4,open:3,openFit:1,openUnknownFit:1});
 assert.equal((await go('/cf/search'))[0],404);
 const [s3,e]=await go('/rg/campground/1?start=bad');assert.equal(s3,400);
 console.log('upstream calls',calls.length,'(second run should hit cache)');const n=calls.length;await go('/rg/campground/232447?start=2026-12-31&nights=2&len=45.4');console.log('new calls',calls.length-n);
+env.TOMTOM_KEY='ttk';
+const [ti,tj]=await go('/tt/incidents?bbox=-105.1,38.9,-104.9,39.1');assert.equal(ti,200);assert.equal(tj.incidents[0].properties.id,'x1');assert.equal(globalThis.ttHdr['TomTom-Api-Key'],'ttk');
+assert.equal((await go('/tt/incidents?bbox=bad'))[0],400);
+const tr=await w.fetch(new Request('https://h.dev/tt/flow/6/13/24.png?t=tok',{headers:{Origin:'https://bert68ku.github.io'}}),env,ctx);assert.equal(tr.status,200);assert.equal(tr.headers.get('content-type'),'image/png');
+const tr2=await w.fetch(new Request('https://h.dev/tt/flow/6/13/24.png?t=nope'),env,ctx);assert.equal(tr2.status,401);
+const tr3=await w.fetch(new Request('https://h.dev/health?t=tok'),env,ctx);assert.equal(tr3.status,401,'token in query only allowed for tiles');
+assert.ok(calls.some(c=>c.includes('/traffic/tile/flow/6/13/24.png?apiVersion=1&style=light&tileSize=256&key=ttk')));
+console.log('TOMTOM OK');
 console.log('WORKER OK');

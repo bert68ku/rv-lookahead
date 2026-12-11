@@ -41,7 +41,7 @@ function rigLine() {
 // ---------- Map ----------
 const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-const lyr = { future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const lyr = { poi: L.layerGroup().addTo(map), traffic: L.layerGroup().addTo(map), future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
 const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
 const ll = c => [c[1], c[0]];
@@ -283,7 +283,7 @@ $('list').addEventListener('click', e => {
   lyr.camps.eachLayer(m => { if (m._rid === r.id) m.openPopup(); });
   $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 });
-$('refresh').addEventListener('click', () => { searchCamps(); routeWeather(); });
+$('refresh').addEventListener('click', () => { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); });
 
 function reportHtml(r, d) {
   if (d.loading) return '<p class="note">Checking sites...</p>';
@@ -491,6 +491,145 @@ function drawFuture() {
 }
 $('futH').addEventListener('input', drawFuture);
 
+// ---------- Highways and traffic ----------
+// Highways come from the route's own steps. Traffic comes from TomTom through your helper
+// (Orbis Traffic API: flow tiles and incident details), so the key stays off the phone.
+function renderRoads() {
+  if (!route || !route.steps) { $('roadCard').hidden = true; return; }
+  const si = startIndex();
+  const rows = C.roadSummary(route.steps, route.time, route.dist, si, pace()).filter(r => r.miles >= 1 || r.name !== 'Local road');
+  $('roadCard').hidden = !rows.length;
+  $('roads').innerHTML = `<div class="scroll"><table class="stack"><thead><tr><th>Road</th><th>Miles</th><th>When</th><th>Do this</th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="n">${Math.round(r.miles)}</td><td>${etaText(r.hStart)} to ${etaText(r.hEnd)}</td><td>${esc(r.instruction || '')}</td></tr>`).join('') + '</tbody></table></div>';
+}
+
+let flowLayer = null;
+$('trafficBtn').addEventListener('click', () => {
+  const b = $('trafficBtn');
+  if (flowLayer) { map.removeLayer(flowLayer); flowLayer = null; b.textContent = 'Show traffic'; b.setAttribute('aria-pressed', 'false'); return; }
+  if (!(helperOn() && P.helper.caps.tomtom)) { $('traffic').innerHTML = '<p class="note">Traffic needs a free TomTom key on your helper. See the steps in the thread.</p>'; return; }
+  flowLayer = L.tileLayer(P.helper.url.replace(/\/+$/, '') + '/tt/flow/{z}/{x}/{y}.png?t=' + encodeURIComponent(S.appToken || ''), { opacity: .85, maxZoom: 18, attribution: 'Traffic &copy; TomTom' }).addTo(map);
+  b.textContent = 'Hide traffic'; b.setAttribute('aria-pressed', 'true');
+});
+
+const DELAY = ['Unknown delay', 'Minor delay', 'Moderate delay', 'Major delay', 'Road closed'];
+async function routeTraffic() {
+  lyr.traffic.clearLayers();
+  if (!route) return;
+  if (!(helperOn() && P.helper.caps.tomtom)) { $('traffic').innerHTML = '<p class="note">Live traffic incidents need a free TomTom key on your helper.</p>'; return; }
+  const si = startIndex();
+  const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());   // next 8 hours of driving
+  const boxes = C.routeBoxes(route.coords, si, end, 50000, 1500).slice(0, 20);
+  $('traffic').innerHTML = '<p class="note">Checking traffic along the next 8 hours of your route...</p>';
+  const seen = new Map();
+  for (const b of boxes) {
+    try {
+      const d = await P.helper.call('/tt/incidents?bbox=' + [b.min_longitude, b.min_latitude, b.max_longitude, b.max_latitude].map(x => x.toFixed(5)).join(','));
+      for (const f of d.incidents || []) if (f.properties && !seen.has(f.properties.id)) seen.set(f.properties.id, f);
+    } catch (e) { $('traffic').innerHTML = `<p class="note err">Traffic: ${esc(e.message)}</p>`; return; }
+  }
+  const out = [];
+  for (const f of seen.values()) {
+    const g = f.geometry || {}; const pts = g.type === 'Point' ? [g.coordinates] : (g.coordinates || []);
+    if (!pts.length) continue;
+    // Keep only incidents on your route (within 300 m of it).
+    const near = C.nearestIndex(route.coords, pts[0], si, end);
+    const near2 = C.nearestIndex(route.coords, pts[pts.length - 1], si, end);
+    if (Math.min(near.meters, near2.meters) > 300) continue;
+    const p = f.properties, hrs = (route.time[near.index] - route.time[si]) * pace() / 3600;
+    const desc = (p.events || []).map(e => e.description).filter(Boolean).join(', ') || 'Incident';
+    const road = (p.roadNumbers || []).join(', ');
+    const mag = Math.max(0, Math.min(4, p.magnitudeOfDelay || 0));
+    const col = mag >= 3 ? '#c0392b' : mag === 2 ? '#e67e22' : '#c9a400';
+    const pop = `<b>${esc(desc)}</b><br>${esc(road)} ${esc(p.from || '')}${p.to ? ' to ' + esc(p.to) : ''}<br>${DELAY[mag]}${p.delayInSeconds ? ', about ' + Math.round(p.delayInSeconds / 60) + ' min' : ''}<br>You reach it about ${etaText(hrs)}`;
+    if (pts.length > 1) L.polyline(pts.map(ll), { color: col, weight: 8, opacity: .9 }).bindPopup(pop).addTo(lyr.traffic);
+    else L.circleMarker(ll(pts[0]), { radius: 7, color: '#fff', weight: 2, fillColor: col, fillOpacity: 1 }).bindPopup(pop).addTo(lyr.traffic);
+    out.push({ hrs, desc, road, mag, p });
+  }
+  out.sort((a, b) => a.hrs - b.hrs);
+  $('traffic').innerHTML = out.length ? out.map(o => `<div class="alert" style="border-color:${o.mag >= 3 ? '#c0392b' : o.mag === 2 ? '#e67e22' : '#c9a400'}"><b>${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${DELAY[o.mag]}${o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
+    : '<p class="big ok">No traffic incidents on the next 8 hours of your route.</p>';
+}
+
+// ---------- Stops along the route ----------
+const POI = {
+  rest: { label: 'Rest area', letter: 'R', col: '#2e7d32' },
+  services: { label: 'Service plaza', letter: 'S', col: '#00695c' },
+  truck: { label: 'Truck stop', letter: 'T', col: '#1565c0' },
+  fuel: { label: 'Fuel', letter: 'F', col: '#5c6bc0' },
+  dump: { label: 'Dump station', letter: 'D', col: '#6d4c41' },
+  propane: { label: 'Propane', letter: 'P', col: '#ef6c00' },
+  food: { label: 'Fast food', letter: 'E', col: '#c62828' },
+};
+let pois = [];
+let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: false, dump: true, propane: true, food: true };
+
+async function routePois() {
+  if (!route) return;
+  const si = startIndex();
+  const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());
+  const boxes = C.routeBoxes(route.coords, si, end, 30000, 1700);
+  $('poiList').innerHTML = '<p class="note">Finding rest areas, truck stops, food and dump stations along the next 8 hours...</p>';
+  try {
+    const els = await overpass(C.poiQuery(boxes));
+    const seen = new Set();
+    pois = [];
+    for (const el of els) {
+      const t = el.tags || {}, kind = C.classifyPoi(t);
+      const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
+      if (!kind || lat == null) continue;
+      const near = C.nearestIndex(route.coords, [lon, lat], si, end);
+      const off = near.meters / C.MI;
+      if (off > (kind === 'food' || kind === 'fuel' ? 0.6 : 1.0)) continue;   // stay close to the highway
+      const key = kind + Math.round(lat * 500) + ',' + Math.round(lon * 500);
+      if (seen.has(key)) continue; seen.add(key);
+      pois.push({ kind, t, lat, lon, off, idx: near.index, hrs: (route.time[near.index] - route.time[si]) * pace() / 3600,
+        mi: (route.dist[near.index] - route.dist[si]) / C.MI, name: t.name || t.brand || POI[kind].label });
+    }
+    pois.sort((a, b) => a.hrs - b.hrs);
+    renderPois();
+  } catch (e) { $('poiList').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+}
+
+function poiExtras(p) {
+  const t = p.t, x = [];
+  if (t['fuel:diesel'] === 'yes') x.push('Diesel');
+  if (t['fuel:lpg'] === 'yes') x.push('Propane');
+  if (t.hgv === 'yes') x.push('Big rigs OK');
+  if (t.toilets === 'yes' || p.kind === 'rest') x.push('Restrooms');
+  if (t.opening_hours === '24/7') x.push('24 h');
+  if (t.fee === 'no') x.push('Free');
+  if (t.cuisine) x.push(t.cuisine.replace(/_/g, ' ').replace(/;/g, ', '));
+  return x;
+}
+
+function renderPois() {
+  $('poiCard').hidden = false;
+  const counts = {};
+  pois.forEach(p => { counts[p.kind] = (counts[p.kind] || 0) + 1; });
+  $('poiChips').innerHTML = Object.entries(POI).map(([k, v]) => `<button type="button" class="chip" data-k="${k}" aria-pressed="${!!poiOn[k]}" style="--c:${v.col}">${v.label} <small>${counts[k] || 0}</small></button>`).join('');
+  const list = pois.filter(p => poiOn[p.kind]);
+  $('poiList').innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Mile</th><th>Stop</th><th>Details</th></tr></thead><tbody>` +
+    list.slice(0, 250).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td>
+      <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> <b>${esc(p.name)}</b></td>
+      <td>${esc(poiExtras(p).join(' · '))}${p.off >= 0.15 ? (poiExtras(p).length ? ' · ' : '') + p.off.toFixed(1) + ' mi off' : ''}
+        · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a></td></tr>`).join('') + '</tbody></table></div>'
+    : '<p class="note">Nothing of the selected types within a mile of the next 8 hours of route. Turn on more types above.</p>';
+  lyr.poi.clearLayers();
+  list.forEach(p => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi', html: `<span style="background:${POI[p.kind].col}">${POI[p.kind].letter}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] }) })
+    .bindPopup(`<b>${esc(p.name)}</b><br>${POI[p.kind].label} · ${esc(poiExtras(p).join(', '))}<br>About ${etaText(p.hrs)}, mile ${Math.round(p.mi)}`).addTo(lyr.poi));
+}
+$('poiChips').addEventListener('click', e => {
+  const b = e.target.closest('button[data-k]'); if (!b) return;
+  poiOn[b.dataset.k] = !poiOn[b.dataset.k];
+  try { localStorage.setItem('rvla.poiOn', JSON.stringify(poiOn)); } catch {}
+  renderPois();
+});
+$('poiList').addEventListener('click', e => {
+  const tr = e.target.closest('tr[data-n]'); if (!tr || e.target.closest('a')) return;
+  const p = pois[+tr.dataset.n]; if (p) { map.setView([p.lat, p.lon], 14); $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+});
+
 // ---------- Location ----------
 function locate() {
   return new Promise((res, rej) => {
@@ -513,7 +652,7 @@ $('follow').addEventListener('click', () => {
     if (!route) return;
     const si = startIndex(); drawBands(si); summary();
     // Re-search when you have driven 30+ minutes of route since the last search.
-    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); } else renderList();
+    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); } else renderList();
   }, e => status('Location: ' + e.message, true), { enableHighAccuracy: true, maximumAge: 30000 });
   b.setAttribute('aria-pressed', 'true'); b.textContent = 'Following'; status('Following your location. Campgrounds refresh every 30 minutes of driving.');
 });
@@ -552,7 +691,7 @@ $('plan').addEventListener('click', async () => {
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null;
-    routeWeather();
+    routeWeather(); renderRoads(); routeTraffic(); routePois();
     await searchCamps();
   } catch (e) { status(e.message, true); busy(''); }
   finally { $('plan').disabled = false; }
@@ -580,10 +719,10 @@ async function connectHelper() {
   if (P.helper.url) { await P.helper.health(); if (P.helper.caps.error) status('Helper not reachable: ' + P.helper.caps.error, true); }
   else P.helper.caps = {};
   rigLine();
-  if (route) renderList();
+  if (route) { renderList(); routeTraffic(); }
 }
 rigLine();
 connectHelper();
-if (route && route.coords) { drawRoute(); routeWeather(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
+if (route && route.coords) { drawRoute(); routeWeather(); renderRoads(); routePois(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
 else if (!S.key) status('Start in Settings: paste your free OpenRouteService key. Rig size is already filled in.');
 }

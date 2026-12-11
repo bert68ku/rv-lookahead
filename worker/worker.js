@@ -5,6 +5,7 @@
 //   ORS_KEY        OpenRouteService key (routing + address search)          optional
 //   RIDB_KEY       Recreation.gov RIDB key (campsite lengths, park maps)     optional
 //   CAMPFLARE_KEY  Campflare key (availability, site lengths, many agencies)  optional
+//   TOMTOM_KEY     TomTom key (traffic flow tiles + incidents)            optional
 //   APP_TOKEN      Any long random string. The app must send it.            recommended
 // Plain variable:
 //   ALLOWED_ORIGIN e.g. https://bert68ku.github.io
@@ -13,6 +14,7 @@ const ORS = 'https://api.heigit.org';
 const RIDB = 'https://ridb.recreation.gov/api/v1';
 const RG = 'https://www.recreation.gov';
 const CF = 'https://api.campflare.com/v2';
+const TT = 'https://api.tomtom.com/maps/orbis/traffic';
 const UA = 'RV-Lookahead/1.0 (personal trip planner)';
 
 export default {
@@ -29,14 +31,16 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
     const json = (o, status = 200, extra = {}) => new Response(JSON.stringify(o), { status, headers: { ...cors, 'Content-Type': 'application/json', ...extra } });
     if (allow !== '*' && origin && origin !== allow) return json({ error: 'origin not allowed' }, 403);
-    if (env.APP_TOKEN && req.headers.get('X-App-Token') !== env.APP_TOKEN) return json({ error: 'bad or missing app token' }, 401);
-
     const url = new URL(req.url);
+    // Map tiles load as <img>, which cannot send headers, so tiles may pass the token as ?t=.
+    const tok = req.headers.get('X-App-Token') || (url.pathname.startsWith('/tt/flow/') ? url.searchParams.get('t') : null);
+    if (env.APP_TOKEN && tok !== env.APP_TOKEN) return json({ error: 'bad or missing app token' }, 401);
+
     const p = url.pathname.replace(/\/+$/, '');
     const q = url.searchParams;
     try {
       if (p === '' || p === '/health') {
-        return json({ ok: true, ors: !!env.ORS_KEY, ridb: !!env.RIDB_KEY, campflare: !!env.CAMPFLARE_KEY, recgov: true });
+        return json({ ok: true, ors: !!env.ORS_KEY, ridb: !!env.RIDB_KEY, campflare: !!env.CAMPFLARE_KEY, tomtom: !!env.TOMTOM_KEY, recgov: true });
       }
 
       // ---- OpenRouteService passthrough (keeps the key off the phone) ----
@@ -51,6 +55,23 @@ export default {
         for (const [k, v] of q) if (k !== 'api_key') u.searchParams.set(k, v);
         const r = await fetch(u, { headers: { Authorization: env.ORS_KEY } });
         return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+
+      // ---- TomTom traffic (docs.tomtom.com, Orbis Traffic API) ----
+      let t = p.match(/^\/tt\/flow\/(\d+)\/(\d+)\/(\d+)\.png$/);
+      if (t) {
+        need(env.TOMTOM_KEY, 'TOMTOM_KEY');
+        const u = `${TT}/tile/flow/${t[1]}/${t[2]}/${t[3]}.png?apiVersion=1&style=light&tileSize=256&key=${encodeURIComponent(env.TOMTOM_KEY)}`;
+        const r = await cached(ctx, 'tt:' + t.slice(1).join('/') + ':' + Math.floor(Date.now() / 120000), 120, () => fetch(u));
+        return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'image/png', 'Cache-Control': 'max-age=120' } });
+      }
+      if (p === '/tt/incidents') {
+        need(env.TOMTOM_KEY, 'TOMTOM_KEY');
+        const bbox = q.get('bbox') || '';
+        if (!/^-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+$/.test(bbox)) return json({ error: 'bbox must be minLon,minLat,maxLon,maxLat' }, 400);
+        const u = `${TT}/incidents/details?bbox=${bbox}&apiVersion=2&timeValidity=present`;
+        const r = await cached(ctx, 'tt:i:' + bbox + ':' + Math.floor(Date.now() / 300000), 300, () => fetch(u, { headers: { 'TomTom-Api-Key': env.TOMTOM_KEY, 'Accept-Language': 'en-US' } }));
+        return pass(r, cors);
       }
 
       // ---- Campflare (availability + site lengths across many agencies) ----
