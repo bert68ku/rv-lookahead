@@ -885,9 +885,9 @@ else if (!S.key) status('Start in Settings: paste your free OpenRouteService key
   function draw() {
     $('tStart').value = T.start; $('tMax').value = T.maxHrs;
     $('tStops').innerHTML = T.stops.map((s, i) => `<li data-i="${i}">
-      <div class="row"><b class="tl">${LET[i]}</b>
-        <div style="flex:1"><input class="tPlace" value="${esc(s.label || '')}" placeholder="City, park or address" autocomplete="off"></div>
-        <div style="width:5.5em"><input class="tN" type="number" min="0" max="60" value="${s.nights}" aria-label="Nights"></div><span class="note">nights</span>
+      <div class="tRow"><b class="tl">${LET[i]}</b>
+        <input class="tPlace" value="${esc(s.label || '')}" placeholder="City, park or address" autocomplete="off">
+        <input class="tN" type="number" min="0" max="60" value="${s.nights}" aria-label="Nights"><span class="note">nights</span>
         <button type="button" class="tDel" aria-label="Remove stop">✕</button></div>
       <ul class="hits"></ul>${s.pt ? '' : '<p class="note">Type a place and press Enter, then pick a match.</p>'}</li>`).join('');
     $('tAdd').disabled = T.stops.length >= 8;
