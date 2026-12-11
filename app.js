@@ -574,15 +574,16 @@ async function routeTraffic() {
   if (!(helperOn() && P.helper.caps.tomtom)) { $('traffic').innerHTML = '<p class="note">Live traffic incidents need a free TomTom key on your helper.</p>'; return; }
   const si = startIndex();
   const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());   // next 8 hours of driving
-  const boxes = C.routeBoxes(route.coords, si, end, 50000, 1500).slice(0, 20);
+  const boxes = C.routeBoxes(route.coords, si, end, 50000, 1500).slice(0, 24);
   $('traffic').innerHTML = '<p class="note">Checking traffic along the next 8 hours of your route...</p>';
-  const seen = new Map();
+  const seen = new Map(), tFail = [];
   for (const b of boxes) {
     try {
       const d = await P.helper.call('/tt/incidents?bbox=' + [b.min_longitude, b.min_latitude, b.max_longitude, b.max_latitude].map(x => x.toFixed(5)).join(','));
       for (const f of d.incidents || []) if (f.properties && !seen.has(f.properties.id)) seen.set(f.properties.id, f);
-    } catch (e) { $('traffic').innerHTML = `<p class="note err">Traffic: ${esc(e.message)}</p>`; return; }
+    } catch (e) { tFail.push(e.message); }
   }
+  if (tFail.length === boxes.length) { $('traffic').innerHTML = `<p class="note err">Traffic: ${esc(tFail[0])}</p>`; return; }
   const out = [];
   for (const f of seen.values()) {
     const g = f.geometry || {}; const pts = g.type === 'Point' ? [g.coordinates] : (g.coordinates || []);

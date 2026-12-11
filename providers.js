@@ -8,7 +8,7 @@
       if (!this.url) throw new Error('No helper set up');
       const r = await fetch(this.url.replace(/\/+$/, '') + path, { ...opt, headers: { ...(opt.headers || {}), 'X-App-Token': this.token || '' } });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error?.message || j.error || ('Helper error ' + r.status));
+      if (!r.ok) throw new Error(j.error?.message || j.error || j.detailedError?.message || j.errorText || j.message || ('Helper error ' + r.status));
       return j;
     },
     async health() {

@@ -274,11 +274,19 @@
 
   // Chunks of route, each with a bounding box well under TomTom's 10,000 km2 limit.
   function routeBoxes(coords, i0, i1, chunkM, padM) {
-    const boxes = [];
-    let start = i0, acc = 0;
+    // Fill in long straight stretches so no box can be bigger than chunkM across
+    // (route lines can have vertices 100+ km apart on open interstate).
+    const pts = [coords[i0]];
     for (let i = i0 + 1; i <= i1; i++) {
-      acc += hav(coords[i - 1], coords[i]);
-      if (acc >= chunkM || i === i1) { boxes.push(bboxOf(coords.slice(start, i + 1), padM)); start = i; acc = 0; }
+      const a = coords[i - 1], b = coords[i], d = hav(a, b), n = Math.ceil(d / (chunkM / 4));
+      for (let k = 1; k < n; k++) pts.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+      pts.push(b);
+    }
+    const boxes = [];
+    let start = 0, acc = 0;
+    for (let i = 1; i < pts.length; i++) {
+      acc += hav(pts[i - 1], pts[i]);
+      if (acc >= chunkM || i === pts.length - 1) { boxes.push(bboxOf(pts.slice(start, i + 1), padM)); start = i; acc = 0; }
     }
     return boxes;
   }
