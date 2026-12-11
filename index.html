@@ -26,7 +26,7 @@ header h1{font-size:26px;line-height:1.05;margin:0;font-weight:800;letter-spacin
 header .rig{font-size:13px;opacity:.9;flex:1}
 header button{background:transparent;color:#fff;border:2px solid #fff;border-radius:8px}
 main{display:grid;gap:14px;padding:14px max(4vw,14px);max-width:1240px;margin:auto}
-@media(min-width:960px){main{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}#mapWrap{grid-column:2;grid-row:1/span 3;position:sticky;top:14px;height:calc(100vh - 100px)}}
+@media(min-width:960px){main{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}main>section{grid-column:1}#mapWrap{grid-column:2;grid-row:1/span 30;position:sticky;top:14px;height:calc(100vh - 100px)}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
 label{display:block;font-size:13px;color:var(--mute);margin:8px 0 3px}
 input,select{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-height:44px}
@@ -92,7 +92,7 @@ pre,.scroll{overflow-x:auto}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v23</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v24</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -116,6 +116,8 @@ pre,.scroll{overflow-x:auto}
     <p class="note" id="status">Enter a destination. Your API key and rig size live in Settings, on this device only.</p>
   </section>
 
+  <div id="mapWrap"><div id="map" role="img" aria-label="Route map"></div></div>
+
   <section class="card" id="multiCard">
     <details><summary><b>Multi-stop trip</b> <span class="note">drive, stay a week, move on</span></summary>
     <div class="row" style="margin-top:8px">
@@ -129,7 +131,6 @@ pre,.scroll{overflow-x:auto}
     </details>
   </section>
 
-  <div id="mapWrap"><div id="map" role="img" aria-label="Route map"></div></div>
 
   <section class="card" id="sumCard" hidden>
     <div class="sum" id="sum"></div>
@@ -215,8 +216,8 @@ pre,.scroll{overflow-x:auto}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=23"></script>
-<script src="providers.js?v=23"></script>
-<script src="app.js?v=23"></script>
+<script src="core.js?v=24"></script>
+<script src="providers.js?v=24"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>
