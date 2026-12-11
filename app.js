@@ -871,4 +871,113 @@ rigLine();
 connectHelper();
 if (route && route.coords) { drawRoute(); routeWeather(); renderRoads(); routePois(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
 else if (!S.key) status('Start in Settings: paste your free OpenRouteService key. Rig size is already filled in.');
+
+// ---------- Multi-stop trip ----------
+// Multi-stop trip: drive to A, stay N nights, drive to B, ... Uses app.js globals.
+(function () {
+  const T = store.get('trip', null) || { start: new Date().toISOString().slice(0, 10), maxHrs: 6, stops: [] };
+  const tl = L.layerGroup().addTo(map);
+  const LET = 'ABCDEFGHIJ';
+  const save = () => store.set('trip', T);
+  const fmtD = s => new Date(s + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const add = (s, n) => P.addDays(s, n);
+
+  function draw() {
+    $('tStart').value = T.start; $('tMax').value = T.maxHrs;
+    $('tStops').innerHTML = T.stops.map((s, i) => `<li data-i="${i}">
+      <div class="row"><b class="tl">${LET[i]}</b>
+        <div style="flex:1"><input class="tPlace" value="${esc(s.label || '')}" placeholder="City, park or address" autocomplete="off"></div>
+        <div style="width:5.5em"><input class="tN" type="number" min="0" max="60" value="${s.nights}" aria-label="Nights"></div><span class="note">nights</span>
+        <button type="button" class="tDel" aria-label="Remove stop">✕</button></div>
+      <ul class="hits"></ul>${s.pt ? '' : '<p class="note">Type a place and press Enter, then pick a match.</p>'}</li>`).join('');
+    $('tAdd').disabled = T.stops.length >= 8;
+  }
+
+  $('tStops').addEventListener('keydown', async e => {
+    if (e.key !== 'Enter' || !e.target.classList.contains('tPlace')) return;
+    const li = e.target.closest('li'), i = +li.dataset.i, ul = li.querySelector('.hits');
+    try {
+      const hits = await geocode(e.target.value.trim());
+      hitList(ul, hits, h => { T.stops[i].label = h.label; T.stops[i].pt = h.pt; save(); draw(); });
+    } catch (err) { $('tOut').innerHTML = `<p class="note err">${esc(err.message)}</p>`; }
+  });
+  $('tStops').addEventListener('change', e => {
+    const li = e.target.closest('li'); if (!li) return; const i = +li.dataset.i;
+    if (e.target.classList.contains('tN')) { T.stops[i].nights = Math.max(0, +e.target.value || 0); save(); }
+    if (e.target.classList.contains('tPlace') && e.target.value.trim() !== T.stops[i].label) { T.stops[i].label = e.target.value.trim(); T.stops[i].pt = null; save(); }
+  });
+  $('tStops').addEventListener('click', e => {
+    if (!e.target.classList.contains('tDel')) return;
+    T.stops.splice(+e.target.closest('li').dataset.i, 1); save(); draw();
+  });
+  $('tAdd').addEventListener('click', () => { T.stops.push({ label: '', pt: null, nights: 7 }); save(); draw(); });
+  $('tStart').addEventListener('change', e => { T.start = e.target.value; save(); });
+  $('tMax').addEventListener('change', e => { T.maxHrs = Math.max(1, +e.target.value || 6); save(); });
+
+  $('tBuild').addEventListener('click', async () => {
+    const bad = T.stops.findIndex(s => !s.pt);
+    if (!T.stops.length) return void ($('tOut').innerHTML = '<p class="note">Add at least one stop.</p>');
+    if (bad >= 0) return void ($('tOut').innerHTML = `<p class="note err">Stop ${LET[bad]} has no place picked yet. Type it, press Enter, pick a match.</p>`);
+    $('tBuild').disabled = true; tl.clearLayers();
+    try {
+      let from = fromPt || here || await locate(), fromLabel = $('from').value || 'Your location', day = T.start;
+      const legs = [];
+      for (let i = 0; i < T.stops.length; i++) {
+        busy(`Trip plan: routing leg ${i + 1} of ${T.stops.length} to ${T.stops[i].label}`);
+        const r = await getRoute(from, T.stops[i].pt);
+        const hrs = (r.summary.duration || r.time[r.time.length - 1]) * pace() / 3600, mi = (r.summary.distance || r.dist[r.dist.length - 1]) / C.MI;
+        const days = Math.max(1, Math.ceil(hrs / T.maxHrs));
+        const arrive = add(day, days - 1), leave = add(arrive, T.stops[i].nights);
+        legs.push({ i, from, fromLabel, to: T.stops[i], r, hrs, mi, days, depart: day, arrive, leave, nights: T.stops[i].nights });
+        L.polyline(r.coords.map(c => [c[1], c[0]]), { color: ['#1565c0', '#6a1b9a', '#00838f', '#ef6c00', '#2e7d32'][i % 5], weight: 5, opacity: .8 }).addTo(tl);
+        L.marker([T.stops[i].pt[1], T.stops[i].pt[0]], { icon: L.divIcon({ className: 'pin', html: `<span style="background:#263238">${LET[i]}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
+          .bindPopup(`<b>${LET[i]}. ${esc(T.stops[i].label)}</b><br>${fmtD(arrive)} to ${fmtD(leave)}, ${T.stops[i].nights} nights`).addTo(tl);
+        from = T.stops[i].pt; fromLabel = T.stops[i].label; day = leave;
+      }
+      map.fitBounds(L.featureGroup(tl.getLayers()).getBounds(), { padding: [20, 20] });
+      render(legs);
+      busy('Trip plan: checking campground availability for each stay');
+      await stays(legs);
+    } catch (e) { $('tOut').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+    finally { busy(''); $('tBuild').disabled = false; }
+  });
+
+  let lastLegs = [];
+  function render(legs) {
+    lastLegs = legs;
+    const totMi = legs.reduce((a, l) => a + l.mi, 0);
+    $('tOut').innerHTML = `<p class="big">${legs.length} legs, ${Math.round(totMi)} miles, trip ends ${fmtD(legs[legs.length - 1].leave)}</p>` + legs.map(l => `
+      <div class="leg"><h3><span class="tl">${LET[l.i]}</span> ${esc(l.to.label)}</h3>
+        <p><b>Drive ${fmtD(l.depart)}${l.days > 1 ? ' to ' + fmtD(l.arrive) : ''}</b>: ${Math.round(l.mi)} mi, about ${C.fmtHrs(l.hrs)} of driving from ${esc(l.fromLabel)}${l.days > 1 ? `, <b>${l.days} driving days</b> at ${T.maxHrs} h a day (${l.days - 1} overnight stop${l.days > 2 ? 's' : ''} on the way)` : ''}.</p>
+        <p><b>Stay ${l.nights} night${l.nights === 1 ? '' : 's'}</b>: ${fmtD(l.arrive)} to ${fmtD(l.leave)}.</p>
+        <div class="tStay" id="tStay${l.i}"><p class="note">Checking campgrounds...</p></div>
+        <button type="button" class="tDrive" data-i="${l.i}">Drive this leg with the lookahead</button></div>`).join('');
+  }
+
+  async function stays(legs) {
+    for (const l of legs) {
+      const box = $('tStay' + l.i), [lon, lat] = l.to.pt, d = 0.4;
+      const links = `<a href="https://www.google.com/maps/search/RV+park/@${lat},${lon},11z" target="_blank" rel="noopener">RV parks (Google)</a> · <a href="https://koa.com/search/?txtLocation=${lat},${lon}" target="_blank" rel="noopener">KOA</a> · <a href="https://www.campendium.com/search?lat=${lat}&lng=${lon}" target="_blank" rel="noopener">Campendium</a>`;
+      if (!(helperOn() && P.helper.caps.campflare)) { box.innerHTML = `<p class="note">Live availability needs Campflare on your helper. ${links}</p>`; continue; }
+      if (!l.nights) { box.innerHTML = '<p class="note">Pass-through stop, no stay to book.</p>'; continue; }
+      try {
+        const got = await P.cfSearch({ min_latitude: lat - d, max_latitude: lat + d, min_longitude: lon - d * 1.3, max_longitude: lon + d * 1.3 }, { start: l.arrive, nights: Math.min(l.nights, 14) }, rig());
+        const near = got.filter(c => c.location).map(c => Object.assign(c, { mi: C.hav([lon, lat], [c.location.longitude, c.location.latitude]) / C.MI })).filter(c => c.mi <= 30).sort((a, b) => a.mi - b.mi).slice(0, 6);
+        box.innerHTML = near.length ? `<p class="ok"><b>${near.length} campground${near.length > 1 ? 's' : ''} with an open site that fits</b> ${fmtD(l.arrive)}${l.nights > 14 ? ' (first 14 nights checked)' : ''}, ${l.nights} nights:</p><ul class="tCamps">` +
+          near.map(c => `<li><b>${esc(c.name)}</b> · ${c.mi.toFixed(1)} mi away${c.price && c.price.minimum != null ? ' · $' + c.price.minimum + (c.price.maximum > c.price.minimum ? '-' + c.price.maximum : '') : ''}${c.reservation_url ? ` · <a href="${esc(c.reservation_url)}" target="_blank" rel="noopener">Book</a>` : ''}</li>`).join('') + `</ul><p class="note">${links}</p>`
+          : `<p class="note warn">No open site that fits found within about 25 mi for these dates. Try other dates or check: ${links}</p>`;
+      } catch (e) { box.innerHTML = `<p class="note err">Availability check failed: ${esc(e.message)}. ${links}</p>`; }
+    }
+  }
+
+  $('tOut').addEventListener('click', e => {
+    const b = e.target.closest('.tDrive'); if (!b) return;
+    const l = lastLegs.find(x => x.i === +b.dataset.i); if (!l) return;
+    fromPt = l.i === 0 && !fromPt ? null : l.from; $('from').value = l.i === 0 && !fromPt ? '' : l.fromLabel;
+    toPt = l.to.pt; $('to').value = l.to.label;
+    window.scrollTo({ top: 0, behavior: 'smooth' }); $('plan').click();
+  });
+
+  draw();
+})();
 }
