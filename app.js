@@ -212,6 +212,7 @@ function renderList() {
   if (curBand == null || !hoursList().includes(curBand)) curBand = hoursList()[0];
   const hide = S.hide;
   const shown = results.filter(r => !(hide && (r.fit.state === 'no' || r.fit.state === 'short')));
+  shown.forEach((r, k) => { r.num = k + 1; });   // one number per place, same in the list and on the map
   const bands = hoursList();
   $('tabs').innerHTML = bands.map(h => {
     const n = shown.filter(r => r.band === h).length;
@@ -233,7 +234,7 @@ function renderList() {
       r.kind === 'KOA' ? `<a href="https://koa.com/search/?txtLocation=${encodeURIComponent(r.name)}" target="_blank" rel="noopener">KOA.com</a>` : '',
     ].filter(Boolean).join('');
     return `<article class="camp" data-id="${esc(r.id)}">
-      <h3 data-id="${esc(r.id)}">${esc(r.name)}</h3>
+      <h3 data-id="${esc(r.id)}"><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
       <div class="meta"><span class="badge b-${r.fit.state}">${esc(r.fit.note)}</span><span>${esc(r.kind)}</span>
         <span>${C.fmtHrs(r.hrs)} ahead, ~${etaText(r.hrs)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span></div>
       ${r.amen.length ? `<div class="meta">${r.amen.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
@@ -257,8 +258,9 @@ function renderList() {
   lyr.camps.clearLayers();
   for (const r of shown) {
     const on = r.band === curBand;
-    L.circleMarker([r.lat, r.lon], { radius: on ? 8 : 5, color: '#fff', weight: 2, fillColor: FITCOL[r.fit.state], fillOpacity: on ? 1 : .5 })
-      .bindPopup(`<b>${esc(r.name)}</b><br>${esc(r.kind)}, ${esc(r.fit.note)}<br>${C.fmtHrs(r.hrs)} ahead`)
+    L.marker([r.lat, r.lon], { zIndexOffset: on ? 1000 : 0, opacity: on ? 1 : .55,
+      icon: L.divIcon({ className: 'pin', html: `<span style="background:${FITCOL[r.fit.state]}">${r.num}</span>`, iconSize: [28, 28], iconAnchor: [14, 14] }) })
+      .bindPopup(`<b>#${r.num} ${esc(r.name)}</b><br>${esc(r.kind)}, ${esc(r.fit.note)}<br>${C.fmtHrs(r.hrs)} ahead`)
       .on('click', () => { curBand = r.band; renderList(); const el = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); el && el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); })
       .addTo(lyr.camps)._rid = r.id;
   }
