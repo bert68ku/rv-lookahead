@@ -50,14 +50,14 @@ function rigLine() {
 const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
 const OSM_ATTR = '&copy; OpenStreetMap contributors';
 const BASE = {
-  'Detailed': L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: OSM_ATTR + ' &copy; CARTO' }),
   'Street': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }),
   'Satellite': L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' }),
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd' })]),
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }),
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 })]),
   'Terrain': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: OSM_ATTR + ', SRTM | &copy; OpenTopoMap (CC-BY-SA)' }),
 };
-let baseName = localStorage.getItem('rvla.base'); if (!BASE[baseName]) baseName = 'Detailed';
+let baseName = localStorage.getItem('rvla.base'); if (!BASE[baseName]) baseName = 'Street';
 BASE[baseName].addTo(map);
 L.control.layers(BASE, null, { position: 'topright' }).addTo(map);
 L.control.scale({ imperial: true, metric: false }).addTo(map);
