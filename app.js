@@ -48,7 +48,22 @@ function rigLine() {
 
 // ---------- Map ----------
 const map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+const OSM_ATTR = '&copy; OpenStreetMap contributors';
+const BASE = {
+  'Detailed': L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: OSM_ATTR + ' &copy; CARTO' }),
+  'Street': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }),
+  'Satellite': L.layerGroup([
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' }),
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd' })]),
+  'Terrain': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: OSM_ATTR + ', SRTM | &copy; OpenTopoMap (CC-BY-SA)' }),
+};
+let baseName = localStorage.getItem('rvla.base'); if (!BASE[baseName]) baseName = 'Detailed';
+BASE[baseName].addTo(map);
+L.control.layers(BASE, null, { position: 'topright' }).addTo(map);
+L.control.scale({ imperial: true, metric: false }).addTo(map);
+const zcls = () => map.getContainer().classList.toggle('zfar', map.getZoom() < 8);
+map.on('zoomend', zcls); zcls();
+map.on('baselayerchange', e => { try { localStorage.setItem('rvla.base', e.name); } catch {} });
 const lyr = { poi: L.layerGroup().addTo(map), traffic: L.layerGroup().addTo(map), future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
 const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
@@ -344,6 +359,26 @@ const NWS = 'https://api.weather.gov/alerts/active?point=';
 let radar = null, wxBusy = false;
 const compass = d => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(d / 45) % 8];
 
+// WMO weather codes (Open-Meteo docs) -> icon + words
+function wmo(c) {
+  if (c == null) return ['', ''];
+  if (c === 0) return ['☀️', 'Clear']; if (c <= 2) return ['🌤️', 'Partly cloudy']; if (c === 3) return ['☁️', 'Cloudy'];
+  if (c <= 48) return ['🌫️', 'Fog']; if (c <= 55) return ['🌦️', 'Drizzle']; if (c <= 57) return ['🧊', 'Freezing drizzle'];
+  if (c <= 65) return ['🌧️', 'Rain']; if (c <= 67) return ['🧊', 'Freezing rain']; if (c <= 77) return ['🌨️', 'Snow'];
+  if (c <= 82) return ['🌧️', 'Showers']; if (c <= 86) return ['🌨️', 'Snow showers']; return ['⛈️', 'Thunderstorm'];
+}
+// Wind arrow points the way the wind is blowing (dir is where it comes FROM). Ring color = crosswind risk.
+function windSvg(dir, gust, color, size = 34) {
+  const r = size / 2, len = Math.min(r - 3, 6 + (gust || 0) / 3);
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${r}" cy="${r}" r="${r - 2}" fill="#fff" stroke="${color}" stroke-width="3"/>` +
+    `<g transform="rotate(${(dir || 0) + 180} ${r} ${r})"><line x1="${r}" y1="${r + len}" x2="${r}" y2="${r - len + 4}" stroke="#263238" stroke-width="2.5" stroke-linecap="round"/>` +
+    `<path d="M${r - 5} ${r - len + 6} L${r} ${r - len - 1} L${r + 5} ${r - len + 6} Z" fill="#263238"/></g></svg>`;
+}
+function wxIcon(x, color) {
+  const html = `<div class="wxi">${windSvg(x.w.dir, x.w.gust, color)}<div class="wxt"><span>${wmo(x.w.code)[0]}</span> <b>${Math.round(x.w.temp)}°</b><br><small>G${Math.round(x.w.gust)}</small></div></div>`;
+  return L.divIcon({ className: 'wxm', html, iconSize: [92, 36], iconAnchor: [17, 18] });
+}
+
 async function routeWeather() {
   if (!route || wxBusy) return;
   wxBusy = true; $('wxCard').hidden = false;
@@ -361,21 +396,21 @@ async function routeWeather() {
       const h = j[n] && j[n].hourly; if (!h) return null;
       const eta = now + p.hrs * 3600;
       let k = 0; while (k < h.time.length - 1 && h.time[k + 1] <= eta + 1800) k++;
-      const w = { temp: h.temperature_2m[k], wind: h.wind_speed_10m[k], gust: h.wind_gusts_10m[k], dir: h.wind_direction_10m[k],
+      const w = { temp: h.temperature_2m[k], wind: h.wind_speed_10m[k], gust: h.wind_gusts_10m[k], dir: h.wind_direction_10m[k], code: h.weather_code ? h.weather_code[k] : null,
         precip: (h.precipitation[k] || 0) / 25.4, snow: (h.snowfall[k] || 0) / 2.54, vis: h.visibility ? h.visibility[k] : null };
       w.crossGust = C.crosswind(w.gust || 0, w.dir || 0, p.heading);
       return Object.assign({ p, w, mi: (route.dist[p.idx] - route.dist[si]) / C.MI }, C.rateWeather(w));
     }).filter(Boolean);
     lyr.wx.clearLayers();
     const col = ['#1f8a4c', '#c27a00', '#c0392b'];
-    rows.forEach(x => L.circleMarker(ll(route.coords[x.p.idx]), { radius: 6, color: '#fff', weight: 2, fillColor: col[x.level], fillOpacity: 1 })
-      .bindTooltip(`${etaText(x.p.hrs)}: ${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph` + (x.notes.length ? ' · ' + x.notes.join(', ') : '')).addTo(lyr.wx));
+    rows.forEach(x => L.marker(ll(route.coords[x.p.idx]), { icon: wxIcon(x, col[x.level]), zIndexOffset: 500 })
+      .bindTooltip(`${wmo(x.w.code)[1]} · ` + `${etaText(x.p.hrs)}: ${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph` + (x.notes.length ? ' · ' + x.notes.join(', ') : '')).addTo(lyr.wx));
     const worst = rows.reduce((a, b) => b.level > a.level ? b : a, rows[0] || { level: 0, notes: [] });
     const head = worst.level === 2 ? `<p class="big bad">Stop-and-wait weather around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>`
       : worst.level === 1 ? `<p class="big warn">Use caution around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>` : '<p class="big ok">No wind, snow or ice flags on this route.</p>';
-    $('wxBody').innerHTML = head + `<div class="scroll"><table class="stack wx"><thead><tr><th>When</th><th>Mile</th><th>Temp</th><th>Wind</th><th>Crosswind gust</th><th>Flag</th></tr></thead><tbody>` +
-      rows.map(x => `<tr><td>${etaText(x.p.hrs)}</td><td class="n">${Math.round(x.mi)}</td><td class="n">${Math.round(x.w.temp)}°F</td>
-        <td>${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
+    $('wxBody').innerHTML = head + `<div class="scroll"><table class="stack wx"><thead><tr><th>When</th><th>Mile</th><th>Sky</th><th>Temp</th><th>Wind</th><th>Crosswind gust</th><th>Flag</th></tr></thead><tbody>` +
+      rows.map(x => `<tr><td>${etaText(x.p.hrs)}</td><td class="n">${Math.round(x.mi)}</td><td>${wmo(x.w.code)[0]} ${wmo(x.w.code)[1]}</td><td class="n">${Math.round(x.w.temp)}°F</td>
+        <td><span class="arr" style="transform:rotate(${(x.w.dir || 0) + 180}deg)">↑</span> ${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
         <td class="lv lv${x.level}">${x.notes.length ? esc(x.notes.join(', ')) : 'OK'}</td></tr>`).join('') + '</tbody></table></div>';
     drawHazards(rows);
     futureWx(pts).catch(e => { $('futNote').textContent = 'Forecast map failed: ' + e.message; });
@@ -503,7 +538,7 @@ function drawFuture() {
     const rain = (hr.precipitation[k] || 0) / 25.4, snow = (hr.snowfall[k] || 0) / 2.54, g = hr.wind_gusts_10m[k] || 0;
     if (rain >= 0.01 || snow > 0) L.circle(ll(c), { radius: 14000 + Math.min(rain, 0.5) * 50000, stroke: false, fillColor: snow > 0 ? '#8e44ad' : '#2e86de', fillOpacity: Math.min(0.75, 0.25 + rain * 2 + snow) })
       .bindTooltip(snow > 0 ? `Snow ${snow.toFixed(1)} in/h` : `Rain ${rain.toFixed(2)} in/h`).addTo(lyr.future);
-    if (g >= 30) L.marker(ll(c), { icon: L.divIcon({ className: 'gust', html: Math.round(g), iconSize: [30, 20] }) }).bindTooltip(`Gusts ${Math.round(g)} mph`).addTo(lyr.future);
+    if (g >= 30) L.marker(ll(c), { icon: L.divIcon({ className: 'gust', html: '💨 ' + Math.round(g), iconSize: [44, 22] }) }).bindTooltip(`Gusts ${Math.round(g)} mph`).addTo(lyr.future);
   });
   // Where you will be at that time.
   const idx = C.indexAtTime(route.time, route.time[fut.si] + h * 3600 / pace());
@@ -611,7 +646,7 @@ async function routePois() {
         mi: (route.dist[near.index] - route.dist[si]) / C.MI, name: t.name || t.brand || POI[kind].label });
     }
     pois.sort((a, b) => a.hrs - b.hrs);
-    renderPois();
+    renderPois(); resolveLogos();
   } catch (e) { pois = []; $('poiList').innerHTML = `<p class="note err">OpenStreetMap stops failed: ${esc(e.message)}</p>`; }
   if (helperOn() && P.helper.caps.tomtom) { try { await tomtomPois(si, end); } catch (e) { $('poiSrc').textContent = 'TomTom failed: ' + e.message; } }
 }
@@ -678,6 +713,40 @@ function poiExtras(p) {
   return x;
 }
 
+// ---------- Brand logos ----------
+// Source: the brand's Wikidata item (OSM tag brand:wikidata). Logo image (P154) from Wikimedia Commons,
+// else the official website's (P856) icon. Cached on the phone.
+const LOGO_KEY = 'rvla.logos1';
+const logos = (() => { try { return JSON.parse(localStorage.getItem(LOGO_KEY)) || { q: {}, b: {} }; } catch { return { q: {}, b: {} }; } })();
+const favicon = u => { try { return 'https://icons.duckduckgo.com/ip3/' + new URL(/^https?:/.test(u) ? u : 'https://' + u).host.replace(/^www\./, '') + '.ico'; } catch { return ''; } };
+const brandKey = s => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function logoFor(p) {
+  const q = p.t['brand:wikidata'];
+  if (q && logos.q[q]) return logos.q[q];
+  const b = logos.b[brandKey(p.t.brand || p.tt?.brand || p.name)];
+  if (b) return b;
+  const site = p.t['brand:website'] || p.tt?.url;
+  return site && (p.t.brand || p.tt?.brand) ? favicon(site) : '';
+}
+async function resolveLogos() {
+  const need = [...new Set(pois.map(p => p.t['brand:wikidata']).filter(q => /^Q\d+$/.test(q || '') && !(q in logos.q)))];
+  for (let i = 0; i < need.length; i += 50) {
+    try {
+      const j = await (await fetch('https://www.wikidata.org/w/api.php?action=wbgetentities&props=claims|labels&languages=en&format=json&origin=*&ids=' + need.slice(i, i + 50).join('|'))).json();
+      for (const [q, e] of Object.entries(j.entities || {})) {
+        const v = pid => e.claims?.[pid]?.[0]?.mainsnak?.datavalue?.value;
+        const img = v('P154') ? 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(v('P154')) + '?width=64' : (v('P856') ? favicon(v('P856')) : '');
+        logos.q[q] = img;
+        if (img && e.labels?.en?.value) logos.b[brandKey(e.labels.en.value)] = img;
+      }
+    } catch { break; }
+  }
+  for (const p of pois) { const q = p.t['brand:wikidata']; if (q && logos.q[q] && p.t.brand) logos.b[brandKey(p.t.brand)] = logos.q[q]; }
+  try { localStorage.setItem(LOGO_KEY, JSON.stringify(logos)); } catch {}
+  if (need.length) renderPois();
+}
+const logoImg = (u, cls) => u ? `<img class="${cls}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+
 function renderPois() {
   $('poiCard').hidden = false;
   const counts = {};
@@ -686,13 +755,13 @@ function renderPois() {
   const list = pois.filter(p => poiOn[p.kind]);
   $('poiList').innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Mile</th><th>Stop</th><th>Details</th></tr></thead><tbody>` +
     list.slice(0, 250).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td>
-      <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> <b>${esc(p.name)}</b></td>
+      <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> ${logoImg(logoFor(p), 'plogo')}<b>${esc(p.name)}</b></td>
       <td>${esc(poiExtras(p).join(' · '))}${p.off >= 0.15 ? (poiExtras(p).length ? ' · ' : '') + p.off.toFixed(1) + ' mi off' : ''}
         · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? ` · <a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</td></tr>`).join('') + '</tbody></table></div>'
     : '<p class="note">Nothing of the selected types within a mile of the next 8 hours of route. Turn on more types above.</p>';
   lyr.poi.clearLayers();
-  list.forEach(p => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi', html: `<span style="background:${POI[p.kind].col}">${POI[p.kind].letter}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] }) })
-    .bindPopup(`<b>${esc(p.name)}</b><br>${POI[p.kind].label} · ${esc(poiExtras(p).join(', '))}<br>About ${etaText(p.hrs)}, mile ${Math.round(p.mi)}`).addTo(lyr.poi));
+  list.forEach(p => { const lg = logoFor(p); L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi' + (lg ? ' logo' : ''), html: `<span style="background:${POI[p.kind].col};--c:${POI[p.kind].col}">${lg ? logoImg(lg, '') : POI[p.kind].letter}</span>`, iconSize: lg ? [28, 28] : [22, 22], iconAnchor: lg ? [14, 14] : [11, 11] }) })
+    .bindPopup(`${logoImg(lg, 'plogo')}<b>${esc(p.name)}</b><br>${POI[p.kind].label} · ${esc(poiExtras(p).join(', '))}<br>About ${etaText(p.hrs)}, mile ${Math.round(p.mi)}`).addTo(lyr.poi); });
 }
 $('poiChips').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]'); if (!b) return;

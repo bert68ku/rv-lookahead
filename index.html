@@ -80,11 +80,17 @@ td a{color:var(--route)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{hei
 pre,.scroll{overflow-x:auto}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:5.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:5em;margin-inline-start:-5.5em;color:var(--mute)}.stack td:empty{display:none}}
 @media(prefers-reduced-motion:no-preference){.camp{animation:in .25s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
+.wxm{background:none;border:0}.wxi{display:flex;align-items:center;gap:2px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}
+.wxt{background:#fff;border-radius:8px;padding:1px 5px;font:600 12px/1.15 system-ui;color:#263238;white-space:nowrap}.wxt small{color:#c0392b;font-weight:700}
+.arr{display:inline-block;font-weight:700}
+.poi.logo span{width:28px;height:28px;border-radius:50%;background:#fff!important;border:2px solid var(--c);padding:1px;overflow:hidden}.poi.logo img{width:100%;height:100%;object-fit:contain;border-radius:50%}
+.plogo{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin-right:4px;border-radius:3px;background:#fff}
+.zfar .wxt{display:none}.zfar .wxi svg{width:26px;height:26px}
 </style>
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v18</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v19</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -194,8 +200,8 @@ pre,.scroll{overflow-x:auto}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=18"></script>
-<script src="providers.js?v=18"></script>
-<script src="app.js?v=18"></script>
+<script src="core.js?v=19"></script>
+<script src="providers.js?v=19"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>
