@@ -27,8 +27,16 @@ const rig = () => ({ heightFt: +S.heightFt, widthFt: +S.widthFt, trailerFt: +S.t
 const pace = () => 1 + (+S.pacePct || 0) / 100;
 const hoursList = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
 // Busy bar: shows what is running right now, in both the trip card and the results card.
+let busyT0 = 0, busyMsg = '', busyTick = null;
+const busyPaint = () => {
+  const sec = Math.round((Date.now() - busyT0) / 1000);
+  for (const id of ['busy', 'busy2']) { const el = $(id); el.hidden = !busyMsg; el.querySelector('span').textContent = busyMsg ? busyMsg + (sec >= 2 ? ` (${sec}s)` : '') : ''; }
+};
 const busy = (msg) => {
-  for (const id of ['busy', 'busy2']) { const el = $(id); el.hidden = !msg; el.querySelector('span').textContent = msg || ''; }
+  if (msg && !busyMsg) busyT0 = Date.now();
+  busyMsg = msg || '';
+  clearInterval(busyTick); busyTick = busyMsg ? setInterval(busyPaint, 1000) : null;
+  busyPaint();
   if (msg && route) $('resCard').hidden = false;
 };
 const status = (msg, err) => { const el = $('status'); el.textContent = msg; el.className = err ? 'note err' : 'note'; };
@@ -118,20 +126,31 @@ async function getRoute(a, b) {
   return C.parseOrs(j);
 }
 
-async function overpass(q) {
-  let last;
+// Overpass allows only a couple of requests at once per user, so run them one at a time.
+let ovChain = Promise.resolve();
+function overpass(q, onStep) {
+  const run = ovChain.then(() => overpassNow(q, onStep));
+  ovChain = run.catch(() => {});
+  return run;
+}
+async function overpassNow(q, onStep = () => {}) {
+  let last, n = 0;
+  const total = OVERPASS.length * 2;
   for (const ep of OVERPASS) {
+    const host = new URL(ep).host;
     for (let attempt = 0; attempt < 2; attempt++) {
+      n++;
+      onStep(n === 1 ? `asking map server ${host}` : `map server busy, try ${n} of ${total} on ${host}`);
       try {
         const r = await fetch(ep, { method: 'POST', body: new URLSearchParams({ data: q }) });
-        if (r.ok) return (await r.json()).elements || [];
-        last = new Error('Campground search busy (' + r.status + ')');
+        if (r.ok) { onStep('reading results'); return (await r.json()).elements || []; }
+        last = new Error('Map data server busy (' + r.status + ')');
         if (![429, 502, 503, 504].includes(r.status)) break;
       } catch (e) { last = e; }
       await new Promise(res => setTimeout(res, 2500));
     }
   }
-  throw new Error((last && last.message || 'Campground search failed') + '. The free map servers are overloaded. Tap Refresh campgrounds in a minute.');
+  throw new Error((last && last.message || 'Map data search failed') + '. The free map servers are overloaded. Tap Refresh in a minute.');
 }
 
 // ---------- Search along route ----------
@@ -145,15 +164,16 @@ async function searchCamps() {
   const pts = C.sample(route.coords, win.a, win.b, 3000);
   const miles = Math.round((route.dist[win.b] - route.dist[win.a]) / C.MI);
   status('Looking for campgrounds along ' + miles + ' miles of route...');
-  busy(`Searching campgrounds along ${miles} miles of route` + (helperOn() && P.helper.caps.campflare ? ' (step 1 of 2)' : '') + '...');
+  const steps = helperOn() && P.helper.caps.campflare ? 2 : 1;
+  busy(`Step 1 of ${steps}: finding campgrounds along ${miles} miles of route`);
   $('list').innerHTML = '<p class="note">Searching...</p>';
   $('refresh').disabled = true;
   try {
-    const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI));
+    const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI), m => busy(`Step 1 of ${steps}: campgrounds along ${miles} mi, ${m}`));
     results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig()).filter(r => r.offMi <= +S.radiusMi);
     if (helperOn() && P.helper.caps.campflare) {
       status('Checking live availability for ' + stayLabel() + '...');
-      busy('Checking which sites are open ' + stayLabel() + ' and fit your rig (step 2 of 2)...');
+      busy(`Step 2 of 2: found ${results.length} campgrounds, checking which have an open site ${stayLabel()} that fits your rig`);
       try { results = mergeLive(results, await liveSearch(si, bands, win)); }
       catch (e) { status('Live availability search failed: ' + e.message, true); }
     }
@@ -559,12 +579,13 @@ const POI = {
   fuel: { label: 'Fuel', letter: 'F', col: '#5c6bc0' },
   dump: { label: 'Dump station', letter: 'D', col: '#6d4c41' },
   propane: { label: 'Propane', letter: 'P', col: '#ef6c00' },
+  store: { label: 'Convenience store', letter: 'C', col: '#7b1fa2' },
   food: { label: 'Fast food', letter: 'E', col: '#c62828' },
   repair: { label: 'Tire / repair', letter: 'W', col: '#455a64' },
   weigh: { label: 'Weigh station', letter: 'X', col: '#8d6e63' },
 };
 let pois = [];
-let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: false, dump: true, propane: true, food: true, repair: false, weigh: false };
+let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn2')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: true, store: true, dump: true, propane: true, food: true, repair: false, weigh: false };
 
 async function routePois() {
   if (!route) return;
@@ -574,7 +595,7 @@ async function routePois() {
   $('poiSrc').textContent = 'OpenStreetMap';
   $('poiList').innerHTML = '<p class="note">Finding rest areas, truck stops, food and dump stations along the next 8 hours...</p>';
   try {
-    const els = await overpass(C.poiQuery(boxes));
+    const els = await overpass(C.poiQuery(boxes), m => { $('poiSrc').textContent = 'OpenStreetMap: ' + m; });
     const seen = new Set();
     pois = [];
     for (const el of els) {
@@ -583,7 +604,7 @@ async function routePois() {
       if (!kind || lat == null) continue;
       const near = C.nearestIndex(route.coords, [lon, lat], si, end);
       const off = near.meters / C.MI;
-      if (off > (kind === 'food' || kind === 'fuel' ? 0.6 : 1.0)) continue;   // stay close to the highway
+      if (off > 1.0) continue;   // within a mile of the route (exit businesses sit back from the ramp)
       const key = kind + Math.round(lat * 500) + ',' + Math.round(lon * 500);
       if (seen.has(key)) continue; seen.add(key);
       pois.push({ kind, t, lat, lon, off, idx: near.index, hrs: (route.time[near.index] - route.time[si]) * pace() / 3600,
@@ -596,11 +617,11 @@ async function routePois() {
 }
 
 // TomTom Along Route Search: commercial POI data (brands, phone, hours, exact detour time).
-// Route is split into ~2 h pieces because each call returns at most 20 per category.
+// Route is split into ~1 h pieces because each call returns at most 20 per category.
 async function tomtomPois(si, end) {
   const t0 = route.time[si], segs = [];
   for (let a = si; a < end;) {
-    const b = Math.min(end, C.indexAtTime(route.time, route.time[a] + 2 * 3600 / pace()));
+    const b = Math.min(end, C.indexAtTime(route.time, route.time[a] + 3600 / pace()));
     if (b <= a) break;
     const step = Math.max(1, Math.ceil((b - a) / 150)), pts = [];
     for (let i = a; i <= b; i += step) pts.push(route.coords[i]);
@@ -617,7 +638,7 @@ async function tomtomPois(si, end) {
       const brand = (x.poi?.brands || []).map(b => b.name).join(', ');
       let kind = g.kind;
       if (kind === 'fuel' && C.classifyPoi({ amenity: 'fuel', brand, name: x.poi?.name }) === 'truck') kind = 'truck';
-      const fam = k => (k === 'truck' || k === 'fuel' || k === 'services') ? 'fuel' : k;
+      const fam = k => (k === 'truck' || k === 'fuel' || k === 'services' || k === 'store') ? 'fuel' : k;
       const tt = { phone: x.poi?.phone, url: x.poi?.url, brand, detour: x.detourTime, addr: x.address?.freeformAddress, hours: x.poi?.openingHours?.timeRanges };
       const dup = pois.find(p => fam(p.kind) === fam(kind) && C.hav([p.lon, p.lat], [lon, lat]) < 250);
       if (dup) { dup.tt = tt; if (kind === 'truck') dup.kind = 'truck'; merged++; continue; }
@@ -676,7 +697,7 @@ function renderPois() {
 $('poiChips').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]'); if (!b) return;
   poiOn[b.dataset.k] = !poiOn[b.dataset.k];
-  try { localStorage.setItem('rvla.poiOn', JSON.stringify(poiOn)); } catch {}
+  try { localStorage.setItem('rvla.poiOn2', JSON.stringify(poiOn)); } catch {}
   renderPois();
 });
 $('poiList').addEventListener('click', e => {
@@ -745,8 +766,9 @@ $('plan').addEventListener('click', async () => {
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null;
+    const camps = searchCamps();   // starts its map-server request first so campgrounds are not stuck behind stops
     routeWeather(); renderRoads(); routeTraffic(); routePois();
-    await searchCamps();
+    await camps;
   } catch (e) { status(e.message, true); busy(''); }
   finally { $('plan').disabled = false; }
 });
