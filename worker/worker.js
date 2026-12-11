@@ -14,6 +14,8 @@ const ORS = 'https://api.heigit.org';
 const RIDB = 'https://ridb.recreation.gov/api/v1';
 const RG = 'https://www.recreation.gov';
 const CF = 'https://api.campflare.com/v2';
+// Field list per TomTom Orbis Incident Details v2 docs (Attributes header is required).
+const TT_ATTR = 'incidents(type,geometry(type,coordinates),properties(id,iconCategory,magnitudeOfDelay,events(description,code,iconCategory),startTime,endTime,from,to,lengthInMeters,delayInSeconds,roadNumbers,timeValidity))';
 const TT = 'https://api.tomtom.com/maps/orbis/traffic';
 const UA = 'RV-Lookahead/1.0 (personal trip planner)';
 
@@ -70,7 +72,7 @@ export default {
         const bbox = q.get('bbox') || '';
         if (!/^-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+$/.test(bbox)) return json({ error: 'bbox must be minLon,minLat,maxLon,maxLat' }, 400);
         const u = `${TT}/incidents/details?bbox=${bbox}&apiVersion=2&timeValidity=present`;
-        const r = await cached(ctx, 'tt:i:' + bbox + ':' + Math.floor(Date.now() / 300000), 300, () => fetch(u, { headers: { 'TomTom-Api-Key': env.TOMTOM_KEY, 'Accept-Language': 'en-US' } }));
+        const r = await cached(ctx, 'tt:i2:' + bbox + ':' + Math.floor(Date.now() / 300000), 300, () => fetch(u, { headers: { 'TomTom-Api-Key': env.TOMTOM_KEY, 'Accept-Language': 'en-US', 'Attributes': TT_ATTR } }));
         return pass(r, cors);
       }
 

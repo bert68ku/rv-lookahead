@@ -36,7 +36,7 @@ assert.equal((await go('/cf/search'))[0],404);
 const [s3,e]=await go('/rg/campground/1?start=bad');assert.equal(s3,400);
 console.log('upstream calls',calls.length,'(second run should hit cache)');const n=calls.length;await go('/rg/campground/232447?start=2026-12-31&nights=2&len=45.4');console.log('new calls',calls.length-n);
 env.TOMTOM_KEY='ttk';
-const [ti,tj]=await go('/tt/incidents?bbox=-105.1,38.9,-104.9,39.1');assert.equal(ti,200);assert.equal(tj.incidents[0].properties.id,'x1');assert.equal(globalThis.ttHdr['TomTom-Api-Key'],'ttk');
+const [ti,tj]=await go('/tt/incidents?bbox=-105.1,38.9,-104.9,39.1');assert.equal(ti,200);assert.equal(tj.incidents[0].properties.id,'x1');assert.equal(globalThis.ttHdr['TomTom-Api-Key'],'ttk');assert.ok(globalThis.ttHdr.Attributes.startsWith('incidents(type,geometry'));
 assert.equal((await go('/tt/incidents?bbox=bad'))[0],400);
 const tr=await w.fetch(new Request('https://h.dev/tt/flow/6/13/24.png?t=tok',{headers:{Origin:'https://bert68ku.github.io'}}),env,ctx);assert.equal(tr.status,200);assert.equal(tr.headers.get('content-type'),'image/png');
 const tr2=await w.fetch(new Request('https://h.dev/tt/flow/6/13/24.png?t=nope'),env,ctx);assert.equal(tr2.status,401);
