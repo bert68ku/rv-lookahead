@@ -560,15 +560,18 @@ const POI = {
   dump: { label: 'Dump station', letter: 'D', col: '#6d4c41' },
   propane: { label: 'Propane', letter: 'P', col: '#ef6c00' },
   food: { label: 'Fast food', letter: 'E', col: '#c62828' },
+  repair: { label: 'Tire / repair', letter: 'W', col: '#455a64' },
+  weigh: { label: 'Weigh station', letter: 'X', col: '#8d6e63' },
 };
 let pois = [];
-let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: false, dump: true, propane: true, food: true };
+let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: false, dump: true, propane: true, food: true, repair: false, weigh: false };
 
 async function routePois() {
   if (!route) return;
   const si = startIndex();
   const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());
   const boxes = C.routeBoxes(route.coords, si, end, 30000, 1700);
+  $('poiSrc').textContent = 'OpenStreetMap';
   $('poiList').innerHTML = '<p class="note">Finding rest areas, truck stops, food and dump stations along the next 8 hours...</p>';
   try {
     const els = await overpass(C.poiQuery(boxes));
@@ -588,11 +591,62 @@ async function routePois() {
     }
     pois.sort((a, b) => a.hrs - b.hrs);
     renderPois();
-  } catch (e) { $('poiList').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+  } catch (e) { pois = []; $('poiList').innerHTML = `<p class="note err">OpenStreetMap stops failed: ${esc(e.message)}</p>`; }
+  if (helperOn() && P.helper.caps.tomtom) { try { await tomtomPois(si, end); } catch (e) { $('poiSrc').textContent = 'TomTom failed: ' + e.message; } }
+}
+
+// TomTom Along Route Search: commercial POI data (brands, phone, hours, exact detour time).
+// Route is split into ~2 h pieces because each call returns at most 20 per category.
+async function tomtomPois(si, end) {
+  const t0 = route.time[si], segs = [];
+  for (let a = si; a < end;) {
+    const b = Math.min(end, C.indexAtTime(route.time, route.time[a] + 2 * 3600 / pace()));
+    if (b <= a) break;
+    const step = Math.max(1, Math.ceil((b - a) / 150)), pts = [];
+    for (let i = a; i <= b; i += step) pts.push(route.coords[i]);
+    if (pts[pts.length - 1] !== route.coords[b]) pts.push(route.coords[b]);
+    segs.push(pts); a = b;
+  }
+  $('poiSrc').textContent = 'Adding TomTom data...';
+  let added = 0, merged = 0, failed = 0;
+  const res = await Promise.all(segs.map(pts => P.helper.call('/tt/along', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts, maxDetour: 900 }) }).catch(() => null)));
+  for (const r of res) {
+    if (!r) { failed++; continue; }
+    for (const g of r.kinds || []) for (const x of g.results || []) {
+      const lat = x.position?.lat, lon = x.position?.lon; if (lat == null) continue;
+      const brand = (x.poi?.brands || []).map(b => b.name).join(', ');
+      let kind = g.kind;
+      if (kind === 'fuel' && C.classifyPoi({ amenity: 'fuel', brand, name: x.poi?.name }) === 'truck') kind = 'truck';
+      const fam = k => (k === 'truck' || k === 'fuel' || k === 'services') ? 'fuel' : k;
+      const tt = { phone: x.poi?.phone, url: x.poi?.url, brand, detour: x.detourTime, addr: x.address?.freeformAddress, hours: x.poi?.openingHours?.timeRanges };
+      const dup = pois.find(p => fam(p.kind) === fam(kind) && C.hav([p.lon, p.lat], [lon, lat]) < 250);
+      if (dup) { dup.tt = tt; if (kind === 'truck') dup.kind = 'truck'; merged++; continue; }
+      const near = C.nearestIndex(route.coords, [lon, lat], si, end);
+      pois.push({ kind, t: {}, tt, lat, lon, off: near.meters / C.MI, idx: near.index, hrs: (route.time[near.index] - t0) * pace() / 3600,
+        mi: (route.dist[near.index] - route.dist[si]) / C.MI, name: x.poi?.name || brand || POI[kind].label });
+      added++;
+    }
+  }
+  pois.sort((a, b) => a.hrs - b.hrs);
+  $('poiSrc').textContent = `OpenStreetMap + TomTom (${added} added, ${merged} matched${failed ? ', ' + failed + ' pieces failed' : ''})`;
+  renderPois();
+}
+
+// Is a TomTom opening-hours list open at the arrival time? Uses the clock as shown, so treat as a guide.
+function openAt(ranges, hrs) {
+  if (!ranges || !ranges.length) return null;
+  const d = new Date(Date.now() + hrs * 3600e3), n = v => new Date(v.date + 'T' + String(v.hour).padStart(2, '0') + ':' + String(v.minute).padStart(2, '0'));
+  return ranges.some(r => d >= n(r.startTime) && d < n(r.endTime));
 }
 
 function poiExtras(p) {
-  const t = p.t, x = [];
+  const t = p.t, x = [], tt = p.tt;
+  if (tt) {
+    if (tt.brand && tt.brand !== p.name) x.push(tt.brand);
+    const o = openAt(tt.hours, p.hrs); if (o !== null) x.push(o ? 'Open when you arrive' : 'CLOSED when you arrive');
+    if (tt.detour != null) x.push(tt.detour <= 60 ? 'Right on route' : 'About ' + Math.round(tt.detour / 60) + ' min detour');
+    if (tt.phone) x.push(tt.phone);
+  }
   if (t['fuel:diesel'] === 'yes') x.push('Diesel');
   if (t['fuel:lpg'] === 'yes') x.push('Propane');
   if (t.hgv === 'yes') x.push('Big rigs OK');
@@ -613,7 +667,7 @@ function renderPois() {
     list.slice(0, 250).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td>
       <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> <b>${esc(p.name)}</b></td>
       <td>${esc(poiExtras(p).join(' · '))}${p.off >= 0.15 ? (poiExtras(p).length ? ' · ' : '') + p.off.toFixed(1) + ' mi off' : ''}
-        · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a></td></tr>`).join('') + '</tbody></table></div>'
+        · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? ` · <a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</td></tr>`).join('') + '</tbody></table></div>'
     : '<p class="note">Nothing of the selected types within a mile of the next 8 hours of route. Turn on more types above.</p>';
   lyr.poi.clearLayers();
   list.forEach(p => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi', html: `<span style="background:${POI[p.kind].col}">${POI[p.kind].letter}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] }) })

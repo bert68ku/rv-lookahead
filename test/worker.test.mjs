@@ -18,6 +18,8 @@ globalThis.fetch=async(u,o)=>{u=String(u);calls.push(u);
    '3':{availabilities:jan?{'2027-01-01T00:00:00Z':'Reserved'}:{'2026-12-31T00:00:00Z':'Available'}},
    '4':{availabilities:jan?{'2027-01-01T00:00:00Z':'Available'}:{'2026-12-31T00:00:00Z':'Available'}}}});}
  if(u.includes('/traffic/incidents/details')){globalThis.ttHdr=o&&o.headers;return Response.json({incidents:[{type:'Feature',geometry:{type:'LineString',coordinates:[[-105,39],[-105.01,39]]},properties:{id:'x1',magnitudeOfDelay:3,delayInSeconds:600,events:[{description:'Accident'}],roadNumbers:['I-70']}}]});}
+ if(u.includes('/search/2/poiCategories.json'))return Response.json({poiCategories:[{id:7311,name:'Petrol Station',synonyms:[]},{id:7358,name:'Truck Stop',synonyms:[]},{id:7395,name:'Rest Area',synonyms:[]},{id:7315,name:'Restaurant',synonyms:[]},{id:7315015,name:'Fast Food',synonyms:[]},{id:7359,name:'Weigh Station',synonyms:['Weigh Scales']}]});
+ if(u.includes('/search/2/searchAlongRoute/')){globalThis.sar=(globalThis.sar||[]);globalThis.sar.push([u,o.method,o.body]);return Response.json({results:[{poi:{name:'X'},position:{lat:39,lon:-105},detourTime:60}]});}
  if(u.includes('/traffic/tile/flow/'))return new Response(new Uint8Array([137,80,78,71]),{headers:{'Content-Type':'image/png'}});
  return new Response('nope',{status:404});};
 const env={RIDB_KEY:'k',APP_TOKEN:'tok',ALLOWED_ORIGIN:'https://bert68ku.github.io'};
@@ -40,5 +42,8 @@ const tr=await w.fetch(new Request('https://h.dev/tt/flow/6/13/24.png?t=tok',{he
 const tr2=await w.fetch(new Request('https://h.dev/tt/flow/6/13/24.png?t=nope'),env,ctx);assert.equal(tr2.status,401);
 const tr3=await w.fetch(new Request('https://h.dev/health?t=tok'),env,ctx);assert.equal(tr3.status,401,'token in query only allowed for tiles');
 assert.ok(calls.some(c=>c.includes('/traffic/tile/flow/6/13/24.png?apiVersion=1&style=light&tileSize=256&key=ttk')));
+{const r=await w.fetch(new Request('https://h.dev/tt/along',{method:'POST',headers:{Origin:'https://bert68ku.github.io','X-App-Token':'tok','Content-Type':'application/json'},body:JSON.stringify({points:[[-105,39],[-104,39.5]],kinds:['fuel','food','weigh','repair']})}),env,ctx);const j=await r.json();
+assert.equal(r.status,200);assert.deepEqual(j.kinds.map(k=>k.kind),['fuel','food','weigh']);assert.equal(j.kinds[0].results[0].poi.name,'X');
+const f=globalThis.sar.find(x=>x[0].includes('categorySet=7315015'));assert.ok(f,'fast food child id');assert.equal(f[1],'POST');assert.deepEqual(JSON.parse(f[2]).route.points[0],{lat:39,lon:-105});assert.ok(f[0].includes('maxDetourTime=900'));console.log('ALONG OK');}
 console.log('TOMTOM OK');
 console.log('WORKER OK');

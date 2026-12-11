@@ -74,6 +74,29 @@ export default {
         return pass(r, cors);
       }
 
+      // TomTom Along Route Search: POST {points:[[lon,lat],...], kinds:['fuel',...]}
+      // Docs: docs.tomtom.com/search-api/documentation/search-service/along-route-search
+      if (p === '/tt/along' && req.method === 'POST') {
+        need(env.TOMTOM_KEY, 'TOMTOM_KEY');
+        const b = await req.json();
+        const pts = (b.points || []).filter(x => Array.isArray(x) && isFinite(x[0]) && isFinite(x[1])).slice(0, 300);
+        if (pts.length < 2) return json({ error: 'need at least 2 points' }, 400);
+        const ids = await ttCategoryIds(ctx, env);
+        const kinds = (b.kinds || Object.keys(TT_KINDS)).filter(k => TT_KINDS[k] && ids[k]);
+        const detour = Math.min(3600, Math.max(60, +b.maxDetour || 900));
+        const body = JSON.stringify({ route: { points: pts.map(([lon, lat]) => ({ lat: +lat.toFixed(5), lon: +lon.toFixed(5) })) } });
+        const h = await sha(body);
+        const out = await Promise.all(kinds.map(async k => {
+          const u = `https://api.tomtom.com/search/2/searchAlongRoute/${encodeURIComponent(TT_KINDS[k].q)}.json?key=${encodeURIComponent(env.TOMTOM_KEY)}` +
+            `&categorySet=${ids[k]}&maxDetourTime=${detour}&limit=20&spreadingMode=auto&detourOffset=true&sortBy=detourOffset&openingHours=nextSevenDays&language=en-US`;
+          const r = await cached(ctx, 'tt:a:' + k + ':' + detour + ':' + h, 86400, () => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }));
+          if (!r.ok) return { kind: k, error: r.status };
+          const d = await r.json();
+          return { kind: k, results: d.results || [] };
+        }));
+        return json({ kinds: out });
+      }
+
       // ---- Campflare (availability + site lengths across many agencies) ----
       if (p === '/cf/search' && req.method === 'POST') {
         need(env.CAMPFLARE_KEY, 'CAMPFLARE_KEY');
@@ -139,6 +162,25 @@ export default {
     }
   },
 };
+
+// Category names as TomTom lists them (Supported Category Codes page). IDs are looked up live.
+const TT_KINDS = {
+  fuel: { q: 'petrol station', names: ['petrol station'] },
+  truck: { q: 'truck stop', names: ['truck stop'] },
+  rest: { q: 'rest area', names: ['rest area'] },
+  food: { q: 'fast food', names: ['fast food', 'restaurant'] },
+  repair: { q: 'repair', names: ['tyre services', 'repair facility', 'repair shops'] },
+  weigh: { q: 'weigh station', names: ['weigh station', 'weigh scales'] },
+};
+async function ttCategoryIds(ctx, env) {
+  const r = await cached(ctx, 'tt:cats:v1', 7 * 86400, () => fetch(`https://api.tomtom.com/search/2/poiCategories.json?key=${encodeURIComponent(env.TOMTOM_KEY)}&language=en-US`));
+  if (!r.ok) { const e = new Error('TomTom categories failed (' + r.status + ')'); e.status = 502; throw e; }
+  const cats = (await r.json()).poiCategories || [];
+  const by = {}; for (const c of cats) { const n = (c.name || '').toLowerCase(); if (!(n in by)) by[n] = c.id; for (const s of c.synonyms || []) { const m = s.toLowerCase(); if (!(m in by)) by[m] = c.id; } }
+  const ids = {};
+  for (const [k, v] of Object.entries(TT_KINDS)) { const n = v.names.find(x => x in by); if (n) ids[k] = by[n]; }
+  return ids;
+}
 
 function need(v, name) { if (!v) { const e = new Error(name + ' is not set on the helper'); e.status = 501; throw e; } }
 function ymd(s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(s || '')) { const e = new Error('date must be YYYY-MM-DD'); e.status = 400; throw e; } return s; }
