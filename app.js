@@ -64,12 +64,13 @@ L.control.scale({ imperial: true, metric: false }).addTo(map);
 const zcls = () => map.getContainer().classList.toggle('zfar', map.getZoom() < 8);
 map.on('zoomend', zcls); zcls();
 map.on('baselayerchange', e => { try { localStorage.setItem('rvla.base', e.name); } catch {} });
-const lyr = { poi: L.layerGroup().addTo(map), traffic: L.layerGroup().addTo(map), future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const lyr = { poi: L.layerGroup().addTo(map), traffic: L.layerGroup().addTo(map), future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), notice: L.layerGroup().addTo(map) };
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
 const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
 const ll = c => [c[1], c[0]];
 
 function drawRoute() {
+  drawNotices();
   lyr.route.clearLayers();
   if (!route) return;
   const line = L.polyline(route.coords.map(ll), { color: '#1e6fd9', weight: 5, opacity: .85 }).addTo(lyr.route);
@@ -100,6 +101,26 @@ function drawBands(si) {
   });
 }
 
+// Restrictions HERE could not route around (low clearance, weight, length). Shown loud, on the card and the map.
+function noticeText(n) {
+  const d = (n.details || [])[0] || {}, x = [];
+  if (d.maxHeight) { const inch = Math.round(d.maxHeight / 2.54); x.push('max height ' + Math.floor(inch / 12) + "'" + (inch % 12) + '" (your rig ' + S.heightFt + ' ft)'); }
+  if (d.maxWidth) x.push('max width ' + (d.maxWidth / 30.48).toFixed(1) + ' ft');
+  if (d.maxLength) x.push('max length ' + (d.maxLength / 30.48).toFixed(1) + ' ft');
+  if (d.maxGrossWeight) x.push('max weight ' + Math.round(d.maxGrossWeight * 2.20462).toLocaleString() + ' lb');
+  return (n.title || n.code) + (x.length ? ': ' + x.join(', ') : '') + (d.cause ? ' (' + d.cause + ')' : '');
+}
+function noticeHtml() {
+  const ns = (route.notices || []).filter(n => n.severity === 'critical' || /violated|restriction/i.test(n.code || ''));
+  if (!ns.length) return route.source && /^HERE/.test(route.source) ? '<div class="ok" style="flex-basis:100%"><b>No clearance, weight or size restrictions on this route</b> for your rig (HERE).</div>' : '';
+  return `<div class="err" style="flex-basis:100%"><b>⚠ ${ns.length} restriction${ns.length > 1 ? 's' : ''} this route could not avoid.</b> Check before you drive:<ul>` + ns.map(n => `<li>${esc(noticeText(n))}${n.at ? ` · <a href="#" data-nat="${n.at[1]},${n.at[0]}">show on map</a>` : ''}</li>`).join('') + '</ul></div>';
+}
+function drawNotices() {
+  lyr.notice.clearLayers();
+  for (const n of route?.notices || []) if (n.at) L.marker([n.at[1], n.at[0]], { icon: L.divIcon({ className: 'nt', html: '⚠', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 1000 }).bindPopup(esc(noticeText(n))).addTo(lyr.notice);
+}
+document.addEventListener('click', e => { const l = e.target.closest('a[data-nat]'); if (!l) return; e.preventDefault(); const [la, lo] = l.dataset.nat.split(',').map(Number); map.setView([la, lo], 15); $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+
 function summary() {
   if (!route) { $('sumCard').hidden = true; return; }
   const si = startIndex();
@@ -111,6 +132,8 @@ function summary() {
     `<div>Left to drive<b>${Math.round(leftMi)} mi</b></div>` +
     `<div>At your pace<b>${C.fmtHrs(leftH)}</b></div>` +
     `<div>To<b style="font-size:16px;white-space:normal">${esc(route.to || 'Destination')}</b></div>` +
+    `<div class="note" style="flex-basis:100%">Routed by ${esc(route.source || 'OpenRouteService')} for ${S.heightFt} ft tall, ${S.totalFt} ft, ${Math.round(S.weightLb).toLocaleString()} lb</div>` +
+    noticeHtml() +
     (off ? `<div class="err" style="flex-basis:100%">You are ${Math.round(route._offRoute / C.MI)} mi off this route, so times count from the route start.</div>` : '');
   $('sumCard').hidden = false;
   route._offRoute = 0;
@@ -131,6 +154,19 @@ async function geocode(text) {
 }
 
 async function getRoute(a, b) {
+  if (helperOn() && P.helper.caps.here) {
+    try {
+      const j = await P.helper.call('/here/route', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(C.orsBody(a, b, rig(), S.hazmat)) });
+      return Object.assign(C.parseOrs(j), { source: 'HERE truck routing', notices: j.notices || [] });
+    } catch (e) {
+      if (/no truck-legal route/i.test(e.message)) throw e;
+      const r = await getRouteOrs(a, b);
+      return Object.assign(r, { source: 'OpenRouteService (HERE failed: ' + e.message.slice(0, 120) + ')' });
+    }
+  }
+  return Object.assign(await getRouteOrs(a, b), { source: 'OpenRouteService' });
+}
+async function getRouteOrs(a, b) {
   const viaHelper = helperOn() && P.helper.caps.ors;
   const r = await fetch(viaHelper ? P.helper.url.replace(/\/+$/, '') + '/ors/route' : ORS + '/openrouteservice/v2/directions/driving-hgv/geojson', {
     method: 'POST', headers: viaHelper ? { 'X-App-Token': S.appToken || '', 'Content-Type': 'application/json' } : { 'Authorization': S.key, 'Content-Type': 'application/json' },
@@ -627,7 +663,7 @@ async function routePois() {
   if (!route) return;
   const si = startIndex();
   const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());
-  const boxes = C.routeBoxes(route.coords, si, end, 30000, 1700);
+  const boxes = C.routeBoxes(route.coords, si, end, 30000, Math.max(1, poiMi) * C.MI + 200);
   $('poiSrc').textContent = 'OpenStreetMap';
   $('poiList').innerHTML = '<p class="note">Finding rest areas, truck stops, food and dump stations along the next 8 hours...</p>';
   try {
@@ -640,7 +676,7 @@ async function routePois() {
       if (!kind || lat == null) continue;
       const near = C.nearestIndex(route.coords, [lon, lat], si, end);
       const off = near.meters / C.MI;
-      if (off > 1.0) continue;   // within a mile of the route (exit businesses sit back from the ramp)
+      if (off > Math.max(1, poiMi)) continue;   // the distance picker filters further at render
       const key = kind + Math.round(lat * 500) + ',' + Math.round(lon * 500);
       if (seen.has(key)) continue; seen.add(key);
       pois.push({ kind, t, lat, lon, off, idx: near.index, hrs: (route.time[near.index] - route.time[si]) * pace() / 3600,
@@ -666,7 +702,7 @@ async function tomtomPois(si, end) {
   }
   $('poiSrc').textContent = 'Adding TomTom data...';
   let added = 0, merged = 0, failed = 0;
-  const res = await Promise.all(segs.map(pts => P.helper.call('/tt/along', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts, maxDetour: 900 }) }).catch(() => null)));
+  const res = await Promise.all(segs.map(pts => P.helper.call('/tt/along', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts, maxDetour: Math.min(3600, Math.max(900, poiMi * 150)) }) }).catch(() => null)));
   for (const r of res) {
     if (!r) { failed++; continue; }
     for (const g of r.kinds || []) for (const x of g.results || []) {
@@ -706,6 +742,10 @@ function poiExtras(p) {
   }
   if (t['fuel:diesel'] === 'yes') x.push('Diesel');
   if (t['fuel:lpg'] === 'yes') x.push('Propane');
+  if (t['fuel:HGV_diesel'] === 'yes') x.push('Truck diesel lanes');
+  if (t['fuel:adblue'] === 'yes') x.push('DEF');
+  if (t.shower === 'yes' || t.showers === 'yes') x.push('Showers');
+  if (t.sanitary_dump_station === 'yes' && p.kind !== 'dump') x.push('Dump station');
   if (t.hgv === 'yes') x.push('Big rigs OK');
   if (t.toilets === 'yes' || p.kind === 'rest') x.push('Restrooms');
   if (t.opening_hours === '24/7') x.push('24 h');
@@ -746,6 +786,20 @@ async function resolveLogos() {
   try { localStorage.setItem(LOGO_KEY, JSON.stringify(logos)); } catch {}
   if (need.length) renderPois();
 }
+// Must-have amenity filters (OSM tags, checked on the OSM wiki Key:fuel:* page). Only fuel-type stops are filtered.
+const NEED = {
+  diesel: { label: 'Diesel', ok: t => t['fuel:diesel'] === 'yes' || t['fuel:HGV_diesel'] === 'yes' },
+  hgv: { label: 'Truck diesel lanes', ok: t => t['fuel:HGV_diesel'] === 'yes' || t.hgv === 'yes' },
+  def: { label: 'DEF', ok: t => t['fuel:adblue'] === 'yes' || t['fuel:adblue:canister'] === 'yes' },
+  lpg: { label: 'Propane', ok: t => t['fuel:lpg'] === 'yes' },
+  shower: { label: 'Showers', ok: t => t.shower === 'yes' || t.showers === 'yes' || (t.shower && t.shower !== 'no') },
+  dump: { label: 'Dump', ok: t => t.sanitary_dump_station === 'yes' },
+};
+let poiNeed = store.get('poiNeed', {});
+let poiMi = +store.get('poiMi', 1);
+const FUELISH = new Set(['fuel', 'truck', 'services']);
+const passNeed = p => !FUELISH.has(p.kind) || Object.keys(poiNeed).filter(k => poiNeed[k]).every(k => NEED[k].ok(p.t || {}));
+
 const logoImg = (u, cls) => u ? `<img class="${cls}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
 
 function renderPois() {
@@ -753,17 +807,30 @@ function renderPois() {
   const counts = {};
   pois.forEach(p => { counts[p.kind] = (counts[p.kind] || 0) + 1; });
   $('poiChips').innerHTML = Object.entries(POI).map(([k, v]) => `<button type="button" class="chip" data-k="${k}" aria-pressed="${!!poiOn[k]}" style="--c:${v.col}">${v.label} <small>${counts[k] || 0}</small></button>`).join('');
-  const list = pois.filter(p => poiOn[p.kind]);
+  const needOn = Object.keys(poiNeed).filter(k => poiNeed[k]);
+  $('poiNeed').innerHTML = '<span class="note">Must have:</span> ' + Object.entries(NEED).map(([k, v]) => `<button type="button" class="chip" data-need="${k}" aria-pressed="${!!poiNeed[k]}" style="--c:#37474f">${v.label}</button>`).join('') +
+    ` <label class="note">Within <select id="poiMi">${[0.5, 1, 2, 5, 10, 15, 25].map(m => `<option value="${m}"${m === poiMi ? ' selected' : ''}>${m} mi</option>`).join('')}</select> of route</label>` +
+    (needOn.length ? '<p class="note">Fuel stops only show when OpenStreetMap lists every checked item. Untagged doesn\'t mean unavailable, so call ahead.</p>' : '');
+  const list = pois.filter(p => poiOn[p.kind] && p.off <= poiMi && passNeed(p));
   $('poiList').innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Mile</th><th>Stop</th><th>Details</th></tr></thead><tbody>` +
     list.slice(0, 250).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td>
       <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> ${logoImg(logoFor(p), 'plogo')}<b>${esc(p.name)}</b></td>
       <td>${esc(poiExtras(p).join(' · '))}${p.off >= 0.15 ? (poiExtras(p).length ? ' · ' : '') + p.off.toFixed(1) + ' mi off' : ''}
         · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? ` · <a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</td></tr>`).join('') + '</tbody></table></div>'
-    : '<p class="note">Nothing of the selected types within a mile of the next 8 hours of route. Turn on more types above.</p>';
+    : `<p class="note">Nothing matches within ${poiMi} mi of the next 8 hours of route. Turn on more types, drop a must-have, or widen the distance.</p>`;
   lyr.poi.clearLayers();
   list.forEach(p => { const lg = logoFor(p); L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi' + (lg ? ' logo' : ''), html: `<span style="background:${POI[p.kind].col};--c:${POI[p.kind].col}">${lg ? logoImg(lg, '') : POI[p.kind].letter}</span>`, iconSize: lg ? [28, 28] : [22, 22], iconAnchor: lg ? [14, 14] : [11, 11] }) })
     .bindPopup(`${logoImg(lg, 'plogo')}<b>${esc(p.name)}</b><br>${POI[p.kind].label} · ${esc(poiExtras(p).join(', '))}<br>About ${etaText(p.hrs)}, mile ${Math.round(p.mi)}`).addTo(lyr.poi); });
 }
+$('poiNeed').addEventListener('click', e => {
+  const b = e.target.closest('button[data-need]'); if (!b) return;
+  poiNeed[b.dataset.need] = !poiNeed[b.dataset.need]; store.set('poiNeed', poiNeed); renderPois();
+});
+$('poiNeed').addEventListener('change', e => {
+  if (e.target.id !== 'poiMi') return;
+  const was = poiMi; poiMi = +e.target.value; store.set('poiMi', poiMi);
+  if (poiMi > was && poiMi > 1) routePois(); else renderPois();
+});
 $('poiChips').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]'); if (!b) return;
   poiOn[b.dataset.k] = !poiOn[b.dataset.k];
@@ -774,6 +841,25 @@ $('poiList').addEventListener('click', e => {
   const tr = e.target.closest('tr[data-n]'); if (!tr || e.target.closest('a')) return;
   const p = pois[+tr.dataset.n]; if (p) { map.setView([p.lat, p.lon], 14); $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
 });
+
+// ---------- Fuel prices (EIA weekly regional averages) ----------
+async function fuelPrices() {
+  const el = $('fuel'); if (!el) return;
+  const gb = `<a href="https://www.gasbuddy.com/gaspricemap" target="_blank" rel="noopener">GasBuddy station prices</a>`;
+  if (!(helperOn() && P.helper.caps.eia)) { el.innerHTML = `<p class="note">Regional fuel averages need a free EIA key on your helper. Station prices: ${gb}.</p>`; return; }
+  try {
+    const rows = (await P.helper.call('/eia/fuel')).response?.data || [];
+    const last = rows[0]?.period; if (!last) throw new Error('no data returned');
+    const by = {};
+    for (const r of rows.filter(r => r.period === last)) {
+      const area = r['area-name'] || r.duoarea; (by[area] = by[area] || { area })[r.product === 'EPD2D' ? 'diesel' : 'reg'] = +r.value;
+    }
+    const list = Object.values(by).sort((a, b) => (a.area === 'U.S.' || /^U\.?S/.test(a.area) ? -1 : 0) - (b.area === 'U.S.' || /^U\.?S/.test(b.area) ? -1 : 0));
+    el.innerHTML = `<p class="note">EIA weekly averages, week of ${esc(last)}. Truck stop diesel often runs higher.</p><div class="scroll"><table class="stack"><thead><tr><th>Area</th><th>Diesel</th><th>Regular</th></tr></thead><tbody>` +
+      list.map(x => `<tr><td>${esc(x.area)}</td><td class="n">${x.diesel ? '$' + x.diesel.toFixed(2) : ''}</td><td class="n">${x.reg ? '$' + x.reg.toFixed(2) : ''}</td></tr>`).join('') +
+      `</tbody></table></div><p class="note">Station prices: ${gb}.</p>`;
+  } catch (e) { el.innerHTML = `<p class="note err">Fuel prices: ${esc(e.message)}. Station prices: ${gb}.</p>`; }
+}
 
 // ---------- Location ----------
 function locate() {
@@ -837,7 +923,7 @@ $('plan').addEventListener('click', async () => {
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null;
     const camps = searchCamps();   // starts its map-server request first so campgrounds are not stuck behind stops
-    routeWeather(); renderRoads(); routeTraffic(); routePois();
+    routeWeather(); renderRoads(); routeTraffic(); routePois(); fuelPrices();
     await camps;
   } catch (e) { status(e.message, true); busy(''); }
   finally { $('plan').disabled = false; }
@@ -869,7 +955,7 @@ async function connectHelper() {
 }
 rigLine();
 connectHelper();
-if (route && route.coords) { drawRoute(); routeWeather(); renderRoads(); routePois(); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
+if (route && route.coords) { drawRoute(); routeWeather(); renderRoads(); routePois(); setTimeout(fuelPrices, 1500); status('Loaded your last route to ' + (route.to || 'destination') + '. Tap Refresh or Follow me.'); summary(); renderList(); $('resCard').hidden = false; }
 else if (!S.key) status('Start in Settings: paste your free OpenRouteService key. Rig size is already filled in.');
 
 // ---------- Multi-stop trip ----------
@@ -949,6 +1035,7 @@ else if (!S.key) status('Start in Settings: paste your free OpenRouteService key
     $('tOut').innerHTML = `<p class="big">${legs.length} legs, ${Math.round(totMi)} miles, trip ends ${fmtD(legs[legs.length - 1].leave)}</p>` + legs.map(l => `
       <div class="leg"><h3><span class="tl">${LET[l.i]}</span> ${esc(l.to.label)}</h3>
         <p><b>Drive ${fmtD(l.depart)}${l.days > 1 ? ' to ' + fmtD(l.arrive) : ''}</b>: ${Math.round(l.mi)} mi, about ${C.fmtHrs(l.hrs)} of driving from ${esc(l.fromLabel)}${l.days > 1 ? `, <b>${l.days} driving days</b> at ${T.maxHrs} h a day (${l.days - 1} overnight stop${l.days > 2 ? 's' : ''} on the way)` : ''}.</p>
+        ${(l.r.notices || []).length ? `<p class="err">⚠ ${l.r.notices.length} restriction${l.r.notices.length > 1 ? 's' : ''} on this leg: ${esc(l.r.notices.map(noticeText).join('; '))}</p>` : ''}
         <p><b>Stay ${l.nights} night${l.nights === 1 ? '' : 's'}</b>: ${fmtD(l.arrive)} to ${fmtD(l.leave)}.</p>
         <div class="tStay" id="tStay${l.i}"><p class="note">Checking campgrounds...</p></div>
         <button type="button" class="tDrive" data-i="${l.i}">Drive this leg with the lookahead</button></div>`).join('');

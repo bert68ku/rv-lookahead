@@ -1,3 +1,4 @@
+import { decode as flexDecode } from './flexpoly.js';
 // RV Lookahead helper: a small Cloudflare Worker that holds API keys and fetches
 // data the browser cannot reach directly (CORS). It only talks to the hosts below.
 //
@@ -42,7 +43,7 @@ export default {
     const q = url.searchParams;
     try {
       if (p === '' || p === '/health') {
-        return json({ ok: true, ors: !!env.ORS_KEY, ridb: !!env.RIDB_KEY, campflare: !!env.CAMPFLARE_KEY, tomtom: !!env.TOMTOM_KEY, recgov: true });
+        return json({ ok: true, ors: !!env.ORS_KEY, ridb: !!env.RIDB_KEY, campflare: !!env.CAMPFLARE_KEY, tomtom: !!env.TOMTOM_KEY, here: !!env.HERE_KEY, eia: !!env.EIA_KEY, recgov: true });
       }
 
       // ---- OpenRouteService passthrough (keeps the key off the phone) ----
@@ -50,6 +51,21 @@ export default {
         need(env.ORS_KEY, 'ORS_KEY');
         const r = await fetch(ORS + '/openrouteservice/v2/directions/driving-hgv/geojson', { method: 'POST', headers: { Authorization: env.ORS_KEY, 'Content-Type': 'application/json' }, body: await req.text() });
         return new Response(r.body, { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+      // HERE Routing v8 truck mode. Takes the same body the app sends to ORS and answers in ORS GeoJSON shape,
+      // plus `notices` (restrictions the route could not avoid, e.g. low clearance) with map positions.
+      // Docs: docs.here.com/routing/docs/routing-v8-truck-routing, routing-v8-notice, routing-v8-vehicle-properties
+      if (p === '/here/route' && req.method === 'POST') {
+        need(env.HERE_KEY, 'HERE_KEY');
+        return json(await hereRoute(await req.json(), env));
+      }
+      // EIA weekly retail fuel prices (API v2, route petroleum/pri/gnd). Regular (EPMR) and diesel (EPD2D), all areas, latest weeks.
+      if (p === '/eia/fuel') {
+        need(env.EIA_KEY, 'EIA_KEY');
+        const u = 'https://api.eia.gov/v2/petroleum/pri/gnd/data/?frequency=weekly&data[0]=value&facets[product][]=EPD2D&facets[product][]=EPMR' +
+          '&sort[0][column]=period&sort[0][direction]=desc&length=120&api_key=' + encodeURIComponent(env.EIA_KEY);
+        const r = await cached(ctx, 'eia:gnd:' + new Date().toISOString().slice(0, 10), 21600, () => fetch(u));
+        return pass(r, cors);
       }
       if (p === '/ors/geocode') {
         need(env.ORS_KEY, 'ORS_KEY');
@@ -182,6 +198,60 @@ async function ttCategoryIds(ctx, env) {
   const ids = {};
   for (const [k, v] of Object.entries(TT_KINDS)) { const n = v.names.find(x => x in by); if (n) ids[k] = by[n]; }
   return ids;
+}
+
+async function hereRoute(b, env) {
+  const c = b.coordinates || [], R = b.options?.profile_params?.restrictions || {};
+  if (c.length < 2) { const e = new Error('need 2 coordinates'); e.status = 400; throw e; }
+  const u = new URL('https://router.hereapi.com/v8/routes');
+  const sp = u.searchParams;
+  sp.set('transportMode', 'truck');
+  sp.set('origin', c[0][1] + ',' + c[0][0]);
+  sp.set('destination', c[c.length - 1][1] + ',' + c[c.length - 1][0]);
+  for (const v of c.slice(1, -1)) sp.append('via', v[1] + ',' + v[0]);
+  sp.set('return', 'polyline,summary,actions,instructions');
+  // Units: height/width/length in centimeters, weights in kilograms (HERE examples: height=270 is 2.7 m; weights in kg).
+  if (R.height) sp.set('vehicle[height]', Math.round(R.height * 100));
+  if (R.width) sp.set('vehicle[width]', Math.round(R.width * 100));
+  if (R.length) sp.set('vehicle[length]', Math.round(R.length * 100));
+  if (R.weight) { sp.set('vehicle[grossWeight]', Math.round(R.weight * 1000)); sp.set('vehicle[currentWeight]', Math.round(R.weight * 1000)); }
+  sp.set('vehicle[trailerCount]', '1');
+  sp.set('apiKey', env.HERE_KEY);
+  // Fall back step by step if HERE rejects an option (400), simplest last.
+  const hz = R.hazmat ? ['flammable,gas', 'flammable'] : [null];
+  const tries = [];
+  for (const h of hz) for (const s of ['notices,names,routeNumbers', 'notices']) tries.push([h, s]);
+  let r, j;
+  for (const [h, sv] of tries) {
+    sp.set('spans', sv);
+    if (h) sp.set('vehicle[shippedHazardousGoods]', h); else sp.delete('vehicle[shippedHazardousGoods]');
+    r = await fetch(u);
+    j = await r.json().catch(() => ({}));
+    if (r.ok) break;
+    if (r.status !== 400) break;
+  }
+  if (!r.ok) { const e = new Error('HERE routing failed (' + r.status + '): ' + (j.title || j.cause || j.error_description || JSON.stringify(j).slice(0, 200))); e.status = 502; throw e; }
+  const route = j.routes?.[0];
+  if (!route) { const e = new Error('HERE found no truck-legal route' + (j.notices?.length ? ': ' + j.notices.map(n => n.title).join('; ') : '')); e.status = 422; throw e; }
+  const coords = [], steps = [], notices = [];
+  let dist = 0, dur = 0;
+  for (const s of route.sections || []) {
+    const base = coords.length ? coords.length - 1 : 0;
+    const pts = flexDecode(s.polyline).polyline.map(p => [p[1], p[0]]);
+    coords.push(...(coords.length ? pts.slice(1) : pts));
+    dist += s.summary?.length || 0; dur += s.summary?.duration || 0;
+    const spans = s.spans || [];
+    for (let i = 0; i < spans.length; i++) {
+      const a = spans[i].offset, z = i + 1 < spans.length ? spans[i + 1].offset : pts.length - 1;
+      const name = spans[i].routeNumbers?.[0]?.value || spans[i].names?.[0]?.value || '';
+      if (z > a) steps.push({ name, instruction: '', type: 6, way_points: [base + a, base + z] });
+      for (const ni of spans[i].notices || []) { const n = (s.notices || [])[ni]; if (n) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: pts[a] }); }
+    }
+    for (const n of s.notices || []) if (!notices.some(x => x.title === n.title && x.code === n.code)) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: null });
+    if (!spans.length) for (const ac of s.actions || []) steps.push({ name: '', instruction: ac.instruction || '', type: 6, way_points: [base + (ac.offset || 0), base + (ac.offset || 0)] });
+  }
+  return { type: 'FeatureCollection', source: 'here', notices,
+    features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: { summary: { distance: dist, duration: dur }, segments: [{ steps }] } }] };
 }
 
 function need(v, name) { if (!v) { const e = new Error(name + ' is not set on the helper'); e.status = 501; throw e; } }
