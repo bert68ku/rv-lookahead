@@ -36,6 +36,7 @@ const busy = (msg) => {
   if (msg && !busyMsg) busyT0 = Date.now();
   busyMsg = msg || '';
   clearInterval(busyTick); busyTick = busyMsg ? setInterval(busyPaint, 1000) : null;
+  try { rigState(); } catch {}
   busyPaint();
   if (msg && route) $('resCard').hidden = false;
 };
@@ -197,6 +198,16 @@ function renderNow() {
 $('now').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) { showView(b.dataset.v); $('secnav').scrollIntoView({ block: 'start', behavior: 'smooth' }); } });
 $('tripEdit').addEventListener('click', () => { tripOpen = !tripOpen; $('tripForm').hidden = !tripOpen; $('tripCard').classList.toggle('done', !tripOpen); $('tripEdit').textContent = tripOpen ? 'Close' : 'Edit'; });
 
+// The little rig on the road strip: position = trip progress, wheels turn while working or following.
+function rigState() {
+  const el = $('rigRoad'); if (!el) return;
+  let p = 0;
+  if (route) { const n = route.coords.length - 1, si = startIndex(); p = route.dist[n] ? Math.max(0.02, Math.min(1, route.dist[si] / route.dist[n])) : 0; }
+  $('rigPos').style.setProperty('--p', p.toFixed(3));
+  el.classList.toggle('go', !!busyMsg || $('follow').getAttribute('aria-pressed') === 'true');
+}
+$('follow').addEventListener('click', () => setTimeout(rigState, 50));
+
 function summary() {
   if (!route) { $('sumCard').hidden = true; return; }
   const si = startIndex();
@@ -215,7 +226,7 @@ function summary() {
   route._offRoute = 0;
   $('tripTxt').textContent = `To ${route.to || 'destination'} · ${Math.round(leftMi)} mi · ${C.fmtHrs(leftH)}`;
   $('tripLine').hidden = false; $('tripForm').hidden = !tripOpen; $('tripCard').classList.toggle('done', !tripOpen); $('tripEdit').textContent = tripOpen ? 'Close' : 'Edit';
-  showView(view); renderNow();
+  showView(view); renderNow(); rigState();
 }
 
 // ---------- Network ----------

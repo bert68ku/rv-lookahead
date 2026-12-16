@@ -118,16 +118,53 @@ td.nw{white-space:nowrap}
 #now .h{min-height:40px;padding:6px 10px;font-size:15px;line-height:1.3}
 #secnav button{flex:1 1 auto;padding:6px 6px;font-size:14px}
 @media(max-width:600px){header .rig{display:none}#now .h i{font-size:0}#now .h i::after{content:'›';font-size:20px}}
+#rigRoad{position:relative;height:46px;margin:-2px 0 8px;overflow:hidden}
+#rigRoad .lane{position:absolute;left:0;right:0;bottom:0;height:5px;border-radius:3px;background:var(--line)}
+#rigRoad .lane::after{content:'';position:absolute;inset:2px 0 2px;background:repeating-linear-gradient(90deg,var(--card) 0 14px,transparent 14px 28px)}
+#rigPos{position:absolute;bottom:3px;left:0;transform:translateX(calc(var(--p,0) * (100cqw - 150px)));transition:transform 1.4s cubic-bezier(.2,.8,.2,1)}
+#rigRoad{container-type:inline-size}#rigDest{position:absolute;right:2px;bottom:8px;color:var(--ok);font-size:14px}
+@media(prefers-reduced-motion:no-preference){
+ #rigRoad.go .wh{animation:spin .5s linear infinite}#rigRoad.go .lane::after{animation:lane .45s linear infinite}
+ #rigRoad .body{animation:bob 2.4s ease-in-out infinite}#rigRoad.go .body{animation-duration:.5s}
+ @keyframes lane{to{transform:translateX(-28px)}}@keyframes bob{50%{transform:translateY(-.8px)}}
+ [data-sec]:not(.off),#now{animation:fadeUp .28s ease-out both}
+ #now .h{animation:slideIn .35s ease-out both}#now .h:nth-of-type(2){animation-delay:.07s}#now .h:nth-of-type(3){animation-delay:.14s}
+ .rows .r{animation:fadeUp .25s ease-out both}
+ @keyframes fadeUp{from{opacity:0;transform:translateY(6px)}}@keyframes slideIn{from{opacity:0;transform:translateX(-10px)}}
+ button{transition:transform .08s,background-color .15s,border-color .15s,color .15s}button:active{transform:scale(.97)}
+ .chip,.badge{transition:background-color .15s,color .15s}
+ .leaflet-marker-icon.pin,.leaflet-marker-icon.poi{animation:pop .3s cubic-bezier(.2,1.4,.4,1) both}@keyframes pop{from{opacity:0;scale:.3}}
+}
+#rigRoad .lane::after{width:calc(100% + 28px)}
 </style>
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v27</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v28</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
 <main>
   <section class="card" id="tripCard">
+    <div id="rigRoad" aria-hidden="true"><div id="rigPos"><svg id="rigSvg" viewBox="0 0 226 58" width="150" height="38" aria-hidden="true">
+  <g class="body">
+   <!-- fifth wheel toy hauler: generic drawing, no brand marks -->
+   <path d="M6 12q0-5 5-5h118l22 6q5 1.5 5 6v7h-22v19H6z" fill="#f4f1ea" stroke="#8b949c" stroke-width="1"/>
+   <path d="M6 36q40-10 70-2t58-12l22-2v6h-22v19H6z" fill="#2b2f33"/>
+   <path d="M6 34q40-10 70-2t58-12" fill="none" stroke="#b08d57" stroke-width="1.6"/>
+   <rect x="16" y="14" width="18" height="12" rx="2" fill="#1d2731"/><rect x="42" y="14" width="24" height="10" rx="2" fill="#1d2731"/><rect x="100" y="12" width="20" height="9" rx="2" fill="#1d2731"/>
+   <rect x="76" y="13" width="12" height="27" rx="2" fill="#e3dfd5" stroke="#8b949c" stroke-width=".8"/><rect x="78.5" y="16" width="7" height="8" rx="1" fill="#1d2731"/>
+   <rect x="4" y="16" width="3" height="8" rx="1" fill="#c0392b"/><rect x="60" y="5" width="16" height="3" rx="1.5" fill="#d9d5cb"/><rect x="96" y="5" width="16" height="3" rx="1.5" fill="#d9d5cb"/>
+   <rect x="140" y="26" width="5" height="9" fill="#555"/>
+   <!-- black crew-cab dually -->
+   <path d="M127 33h33v-15q0-2 2-2h25q3 0 5 2l8 11 17 3q5 1 5 6v10h-95z" fill="#0c0d0f"/>
+   <path d="M164 19h11v10h-11zM178 19h8l7 10h-15z" fill="#7fb2d9" opacity=".9"/><path d="M176.5 18v28" stroke="#2a2d31" stroke-width=".8"/>
+   <path d="M128 39h91" stroke="#3a3d42" stroke-width="1"/><rect x="216" y="38" width="4" height="3" rx="1" fill="#ffe9a8"/><rect x="127" y="37" width="3" height="4" fill="#c0392b"/>
+   <path d="M134 48a13 13 0 0 1 26 0zM190 48a13 13 0 0 1 26 0z" fill="#202327"/>
+   <rect x="170" y="45" width="18" height="2.5" rx="1" fill="#8b949c"/>
+  </g>
+  <g class="wh" style="transform-origin:40px 47px"><circle cx="40" cy="47" r="7" fill="#111"/><circle cx="40" cy="47" r="4" fill="#9aa3ab"/><path d="M36 47h8M40 43v8" stroke="#333" stroke-width="1.4"/><circle cx="40" cy="47" r="1.4" fill="#222"/></g><g class="wh" style="transform-origin:57px 47px"><circle cx="57" cy="47" r="7" fill="#111"/><circle cx="57" cy="47" r="4" fill="#9aa3ab"/><path d="M53 47h8M57 43v8" stroke="#333" stroke-width="1.4"/><circle cx="57" cy="47" r="1.4" fill="#222"/></g><g class="wh" style="transform-origin:74px 47px"><circle cx="74" cy="47" r="7" fill="#111"/><circle cx="74" cy="47" r="4" fill="#9aa3ab"/><path d="M70 47h8M74 43v8" stroke="#333" stroke-width="1.4"/><circle cx="74" cy="47" r="1.4" fill="#222"/></g><g class="wh" style="transform-origin:147px 47px"><circle cx="147" cy="47" r="9.5" fill="#111"/><circle cx="147" cy="47" r="6.0" fill="#9aa3ab"/><path d="M141.0 47h12.0M147 41.0v12.0" stroke="#333" stroke-width="1.4"/><circle cx="147" cy="47" r="1.4" fill="#222"/></g><g class="wh" style="transform-origin:203px 47px"><circle cx="203" cy="47" r="9" fill="#111"/><circle cx="203" cy="47" r="5.5" fill="#9aa3ab"/><path d="M197.5 47h11M203 41.5v11" stroke="#333" stroke-width="1.4"/><circle cx="203" cy="47" r="1.4" fill="#222"/></g>
+</svg></div><span id="rigDest">◆</span><div class="lane"></div></div>
     <div id="tripLine" hidden><span id="tripTxt"></span><button type="button" id="follow" aria-pressed="false">Follow me</button><button type="button" id="tripEdit">Edit</button></div>
     <div id="tripForm">
     <div class="row">
@@ -255,8 +292,8 @@ td.nw{white-space:nowrap}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=27"></script>
-<script src="providers.js?v=27"></script>
-<script src="app.js?v=27"></script>
+<script src="core.js?v=28"></script>
+<script src="providers.js?v=28"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>
