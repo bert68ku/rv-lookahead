@@ -8,7 +8,7 @@ const ORS = 'https://api.heigit.org';
 const OVERPASS = ['https://overpass.private.coffee/api/interpreter', 'https://overpass-api.de/api/interpreter'];
 
 // Defaults: 2026 Brinkley Model G 3970 behind an F-350 DRW. Height has 2 in of margin over the 13'4" spec.
-const DEF = { key: '', heightFt: 13.5, widthFt: 8.5, trailerFt: 45.4, totalFt: 65, weightLb: 31000, pacePct: 10, radiusMi: 10, hours: '3,4,5', hazmat: true, hide: false, helperUrl: '', appToken: '' };
+const DEF = { key: '', heightFt: 13.5, widthFt: 8.5, trailerFt: 45.4, totalFt: 65, weightLb: 31000, pacePct: 10, radiusMi: 10, hours: '3,4,5', duskMin: 60, tankGal: 0, mpg: 0, reservePct: 20, hazmat: true, hide: false, helperUrl: '', appToken: '' };
 const store = {
   get(k, d) { try { const v = localStorage.getItem('rvla.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('rvla.' + k, JSON.stringify(v)); } catch {} },
@@ -404,6 +404,7 @@ function renderList() {
     return `<button type="button" data-h="${h}" aria-pressed="${h === curBand}">${h} h<small>${n} found, ~${etaText(h)}</small></button>`;
   }).join('');
   const list = shown.filter(r => r.band === curBand);
+  renderBest(shown);
   $('list').innerHTML = list.length ? list.map(r => {
     const t = r.tags;
     const site = t.website || t['contact:website'] || t.url;
@@ -421,9 +422,10 @@ function renderList() {
     return `<article class="camp" data-id="${esc(r.id)}">
       <h3 data-id="${esc(r.id)}"><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
       <div class="meta"><span class="badge b-${r.fit.state}">${esc(r.fit.note)}</span><span>${esc(r.kind)}</span>
-        <span>${C.fmtHrs(r.hrs)} ahead, ~${etaText(r.hrs)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span></div>
+        <span>${C.fmtHrs(r.hrs)} ahead, ~${etaText(r.hrs)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span>${sunHtml(r)}</div>
       ${r.amen.length ? `<div class="meta">${r.amen.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
       <div class="links">${links}</div>
+      <div class="din" id="din-${esc(r.id.replace(/\W/g, '_'))}">${dinHtml(r)}</div>
       ${helperOn() && P.adapters.some(x => x.can(r)) ? `<div><button type="button" class="chk-sites" data-id="${esc(r.id)}">${reports[r.id] ? 'Recheck sites' : 'Check open sites'}</button></div>` : ''}
       <div class="rep" id="rep-${esc(r.id.replace(/\W/g, '_'))}">${reports[r.id] ? reportHtml(r, reports[r.id]) : ''}</div></article>`;
   }).join('') : `<p class="note">No mapped campgrounds in this stretch within ${esc(S.radiusMi)} miles. Try the links below or widen the search in Settings.</p>`;
@@ -974,6 +976,7 @@ const logoImg = (u, cls) => u ? `<img class="${cls}" src="${esc(u)}" alt="" load
 
 function renderPois() {
   $('poiCard').hidden = false;
+  fuelPlan();
   const counts = {};
   pois.forEach(p => { counts[p.kind] = (counts[p.kind] || 0) + 1; });
   $('poiChips').innerHTML = Object.entries(POI).map(([k, v]) => `<button type="button" class="chip" data-k="${k}" aria-pressed="${!!poiOn[k]}" style="--c:${v.col}">${v.label} <small>${counts[k] || 0}</small></button>`).join('');
@@ -1038,6 +1041,7 @@ async function fuelPrices() {
     const rows = (await P.helper.call('/eia/fuel')).response?.data || [];
     const last = rows[0]?.period; if (!last) throw new Error('no data returned');
     const by = {};
+    const us = rows.find(r => r.period === last && r.product === 'EPD2D' && /^U\.?S/.test(r['area-name'] || r.duoarea || '')); if (us) { dieselUS = +us.value; fuelPlan(); }
     for (const r of rows.filter(r => r.period === last)) {
       const area = r['area-name'] || r.duoarea; (by[area] = by[area] || { area })[r.product === 'EPD2D' ? 'diesel' : 'reg'] = +r.value;
     }
@@ -1047,6 +1051,121 @@ async function fuelPrices() {
       `</tbody></table></div><p class="note">Station prices: ${gb}.</p>`;
   } catch (e) { el.innerHTML = `<p class="note err">Fuel prices: ${esc(e.message)}. Station prices: ${gb}.</p>`; }
 }
+
+
+// ---------- Arrive before dark, drive-in time, recommended stop ----------
+const detours = {};   // campground id -> {loading} | {error} | {min, mi, crit, caution, source}
+function sunInfo(r) {
+  const arrive = Date.now() + r.hrs * 3600e3 + (detours[r.id] && detours[r.id].min ? detours[r.id].min * 60e3 : 0);
+  const s = C.sunTimes(r.lat, r.lon, arrive);
+  return s ? { set: s.set, min: (s.set - arrive) / 60e3 } : null;
+}
+const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function sunHtml(r) {
+  const s = sunInfo(r); if (!s) return '';
+  const want = +S.duskMin || 0;
+  return s.min < 0 ? `<span class="sun late">🌙 Arrive ${C.fmtMin(-s.min)} after sunset (${clock(s.set)})</span>`
+    : s.min < want ? `<span class="sun close">🌅 Only ${C.fmtMin(s.min)} before sunset (${clock(s.set)})</span>`
+    : `<span class="sun">🌅 ${C.fmtMin(s.min)} before sunset (${clock(s.set)})</span>`;
+}
+function dinHtml(r) {
+  const d = detours[r.id], btn = t => `<button type="button" class="chk-din" data-id="${esc(r.id)}">${t}</button>`;
+  if (!d) return btn('Check the drive in');
+  if (d.loading) return '<span class="note">Routing the drive in for your rig...</span>';
+  if (d.error) return `<span class="note err">Drive in: ${esc(d.error)}</span> ${btn('Try again')}`;
+  const here = /^HERE/.test(d.source);
+  return `<div class="nb ${d.crit ? 'err' : d.caution || !here ? 'warn' : 'ok'}"><b>Drive in: about ${C.fmtMin(d.min)}, ${d.mi.toFixed(1)} mi each way from your route.</b> ` +
+    (d.crit ? `${d.crit} restriction${d.crit > 1 ? 's' : ''} on the way in that the router could not avoid: ${esc(d.critText)}. `
+      : !here ? 'Clearances on the way in: unknown (backup router). '
+      : d.caution ? `${d.caution} caution${d.caution > 1 ? 's' : ''} on the way in: ${esc(d.cauText)}. ` : 'HERE reported no restrictions on the way in. ') +
+    `<span class="note">Routed to the mapped campground point, which may not be the entrance gate. Not a guarantee: obey posted signs.</span></div>`;
+}
+async function checkDetour(r) {
+  if (detours[r.id] && (detours[r.id].loading || detours[r.id].min != null)) return;
+  detours[r.id] = { loading: true };
+  try {
+    const leg = await getRoute(route.coords[r.routeIdx], [r.lon, r.lat]);
+    const ns = (leg.notices || []).filter(n => !IGNORE_NOTICE.test(n.code || ''));
+    const crit = ns.filter(isCrit), cau = ns.filter(n => !isCrit(n));
+    detours[r.id] = { min: (leg.summary.duration || leg.time[leg.time.length - 1]) * pace() / 60, mi: (leg.summary.distance || leg.dist[leg.dist.length - 1]) / C.MI,
+      crit: crit.length, critText: crit.map(noticeText).join('; '), caution: cau.length, cauText: cau.map(noticeText).join('; '), source: leg.source || '' };
+  } catch (e) { detours[r.id] = { error: e.message }; }
+}
+$('resCard').addEventListener('click', async e => {
+  const b = e.target.closest('button.chk-din'); if (!b) return;
+  const r = results.find(x => x.id === b.dataset.id); if (!r) return;
+  const p = checkDetour(r); renderList(); await p; renderList();
+});
+let autoDin = '';   // one automatic drive-in check per recommended place, so it cannot loop
+function candOf(r) {
+  const d = detours[r.id], s = sunInfo(r);
+  let wx = null;
+  if (wxRows && wxRows.length) wx = wxRows.reduce((m, x) => Math.abs(x.p.idx - r.routeIdx) < Math.abs(m.p.idx - r.routeIdx) ? x : m);
+  const am = r.amen || [];
+  return { id: r.id, r, fitState: r.fit.state, fitNote: r.fit.note, live: r.live === true ? true : null, offMi: r.offMi,
+    detourMin: d && d.min != null ? d.min : null, critOnWayIn: d && d.min != null ? d.crit : null,
+    wxLevel: wx ? wx.level : null, wxNote: wx ? wx.notes.join(', ') : '', hookups: ['Power', 'Water', 'Sewer'].filter(x => am.includes(x)).length, pull: am.includes('Pull-through'), sunMin: s ? s.min : null };
+}
+function renderBest(shown) {
+  const el = $('best'); if (!el) return;
+  const ranked = C.rankStops(shown.map(candOf), { duskMin: +S.duskMin || 0 });
+  if (!ranked.length) { el.innerHTML = ''; return; }
+  const top = ranked[0], r = top.r;
+  if (autoDin !== r.id && !detours[r.id]) { autoDin = r.id; checkDetour(r).then(renderList); }
+  const proof = top.live === true && top.fitState !== 'unknown';
+  el.innerHTML = `<div class="bx"><div class="kick">${proof ? 'Best overnight stop' : 'Best guess for tonight (not confirmed)'}</div>
+    <h3><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
+    <div class="meta"><span>${r.band} h tab</span><span>${C.fmtHrs(r.hrs)} ahead, arrive ~${etaText(r.hrs)}</span><span>${esc(r.kind)}</span></div>
+    <ul class="why">${top.why.map(w => `<li class="${w[0]}">${esc(w[1])}</li>`).join('')}</ul>
+    <button type="button" id="bestGo" data-id="${esc(r.id)}">Show it in the list</button>
+    <p class="note" style="margin:8px 0 0">Picked from ${ranked.length} place${ranked.length > 1 ? 's' : ''} that are not known to be too short. ✓ confirmed, ! caution, ? unknown. ${ranked[1] ? 'Runner-up: #' + ranked[1].r.num + ' ' + esc(ranked[1].r.name) + '.' : ''}</p></div>`;
+}
+$('best').addEventListener('click', e => {
+  const b = e.target.closest('#bestGo'); if (!b) return;
+  const r = results.find(x => x.id === b.dataset.id); if (!r) return;
+  curBand = r.band; renderList();
+  const c = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); c && c.scrollIntoView({ block: 'center', behavior: 'smooth' });
+});
+
+// ---------- Fuel plan ----------
+let dieselUS = null;   // latest EIA U.S. average, filled by fuelPrices()
+function fuelPlan() {
+  const el = $('fuelPlan'); if (!el || !route) return;
+  if (!(+S.tankGal > 0 && +S.mpg > 0)) { el.innerHTML = '<p class="note">Add your <b>fuel tank size</b> and <b>MPG while towing</b> in Settings to get a fill-up point, the last diesel stops before it, and a trip fuel cost.</p>'; return; }
+  const si = startIndex(), end = route.coords.length - 1, leftMi = (route.dist[end] - route.dist[si]) / C.MI;
+  let fn = store.get('fuelNow', null);
+  if (fn && fn.route !== route.planned) fn = null;   // a level entered for another route no longer applies
+  const gal = leftMi / +S.mpg;
+  const cost = dieselUS ? ` About <b>$${Math.round(gal * dieselUS).toLocaleString()}</b> at the U.S. average of $${dieselUS.toFixed(2)} (truck stops often run higher).` : ' Cost: needs the fuel price feed.';
+  let body = '';
+  if (!fn) body = '<p class="note">Enter your tank level to see where to fill up.</p>';
+  else {
+    const f = C.fuelRange({ tankGal: +S.tankGal, mpg: +S.mpg, pct: fn.pct, reservePct: +S.reservePct || 0, drivenMi: Math.max(0, (route.dist[si] - fn.atDist) / C.MI) });
+    const lim = route.dist[si] + f.toReserveMi * C.MI;
+    let k = si; while (k < end && route.dist[k + 1] <= lim) k++;
+    const hrs = (route.time[k] - route.time[si]) * pace() / 3600;
+    const diesel = pois.filter(p => (p.kind === 'truck' || p.kind === 'fuel') && p.idx >= si).map(p => ({ p, st: (s => s === 'yes' ? true : s === 'no' ? false : p.kind === 'truck' ? true : null)(NEED.diesel.st(p.t || {})) }));   // truck stops sell diesel; plain stations only if listed
+    const before = diesel.filter(x => x.p.idx <= k && x.st !== false).sort((x, y) => y.p.idx - x.p.idx);
+    const sure = before.filter(x => x.st === true).slice(0, 3);
+    body = f.toReserveMi >= leftMi
+      ? `<b class="big ok">You can reach the destination above your ${+S.reservePct || 0}% reserve.</b><p class="note">Range to reserve about ${Math.round(f.toReserveMi)} mi, ${Math.round(leftMi)} mi to go. Based on the ${fn.pct}% you entered${fn.atDist < route.dist[si] ? ' and the miles driven since' : ''}.</p>`
+      : `<b class="big ${f.toReserveMi < 50 ? 'bad' : 'warn'}">Fill up within ${Math.round(f.toReserveMi)} mi, by about ${etaText(hrs)}.</b>
+        <p class="note">That is where you reach your ${+S.reservePct || 0}% reserve (empty about ${Math.round(f.toEmptyMi)} mi). Based on the ${fn.pct}% you entered, ${+S.tankGal} gal and ${+S.mpg} mpg. Wind, hills and speed change this.</p>` +
+        (sure.length ? `<p><b>Last diesel stops before that point:</b></p><div class="rows">${sure.map(x => `<div class="r" data-n="${pois.indexOf(x.p)}"><div class="t"><b>${etaText(x.p.hrs)}</b><small>mile ${Math.round(x.p.mi)}</small></div><div class="m"><b>${esc(x.p.name)}</b><small>${POI[x.p.kind].label}${x.p.off != null && x.p.off >= 0.3 ? ' · ' + x.p.off.toFixed(1) + ' mi off route' : ' · on route'}</small></div></div>`).join('')}</div>`
+          : before.length ? `<p class="note"><b>No stop with diesel confirmed before that point.</b> ${before.length} fuel stop${before.length > 1 ? 's' : ''} there do not list their fuel types (unknown, not "no diesel"). Check the Stops list.</p>`
+          : `<p class="note err"><b>No fuel stop found before that point in the stops loaded so far.</b> Set Stops to "Whole route" or fill up now. Missing map data is possible.</p>`);
+  }
+  const full = Math.round(+S.tankGal * (100 - (+S.reservePct || 0)) / 100 * +S.mpg);
+  el.innerHTML = `<div class="fp">${body}
+    <p><label>Tank now <input id="fuelPct" type="number" min="0" max="100" step="5" inputmode="numeric" value="${fn ? fn.pct : ''}" placeholder="%"> %</label> <button type="button" id="fuelSet">Set</button> <button type="button" id="fuelFull">I just filled up</button></p>
+    <p class="note">Rest of this route: ${Math.round(leftMi)} mi, about ${Math.round(gal)} gal.${cost} A full tank covers about ${full} mi to your reserve.</p></div>`;
+}
+$('poiCard').addEventListener('click', e => {
+  const full = e.target.closest('#fuelFull'), set = e.target.closest('#fuelSet'); if (!(full || set) || !route) return;
+  const pct = full ? 100 : Math.max(0, Math.min(100, +$('fuelPct').value));
+  if (!full && $('fuelPct').value === '') return;
+  store.set('fuelNow', { pct, atDist: route.dist[startIndex()], route: route.planned }); fuelPlan();
+});
 
 // ---------- Location ----------
 function locate() {
@@ -1119,7 +1238,7 @@ $('plan').addEventListener('click', async () => {
 });
 
 // ---------- Settings ----------
-const F = { sKey: 'key', sH: 'heightFt', sW: 'widthFt', sTrl: 'trailerFt', sTot: 'totalFt', sWt: 'weightLb', sPace: 'pacePct', sRad: 'radiusMi', sHrs: 'hours', sHelper: 'helperUrl', sTok: 'appToken' };
+const F = { sKey: 'key', sH: 'heightFt', sW: 'widthFt', sTrl: 'trailerFt', sTot: 'totalFt', sWt: 'weightLb', sPace: 'pacePct', sRad: 'radiusMi', sHrs: 'hours', sDusk: 'duskMin', sTank: 'tankGal', sMpg: 'mpg', sRes: 'reservePct', sHelper: 'helperUrl', sTok: 'appToken' };
 $('openSet').addEventListener('click', () => {
   for (const [id, k] of Object.entries(F)) $(id).value = S[k];
   $('sHaz').checked = !!S.hazmat; $('sHide').checked = !!S.hide;
@@ -1131,6 +1250,7 @@ $('setForm').addEventListener('submit', e => {
   if (!hoursList().length) S.hours = DEF.hours;
   S.hazmat = $('sHaz').checked; S.hide = $('sHide').checked;
   store.set('settings', S);
+  fuelPlan();
   connectHelper().then(async () => {
     if (!route) return;
     if (routeStale()) {

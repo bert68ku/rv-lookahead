@@ -70,3 +70,12 @@ const q=C6.poiQuery([{min_latitude:39,min_longitude:-100,max_latitude:39.1,max_l
  const rg={trailerFt:45.4};
  assert.equal(C.fit({maxlength:"45 ft"},rg).state,'short');assert.equal(C.fit({maxlength:"46 ft"},rg).state,'tight');assert.equal(C.fit({maxlength:"48 ft"},rg).state,'fits');assert.equal(C.fit({maxlength:"45'11\""},rg).state,'tight');
  console.log('REVIEW FIXES OK');}
+
+// v32: sunset, ranking, fuel
+{const s=C.sunTimes(39.74,-104.99,Date.UTC(2026,11,16,20));const want=Date.UTC(2026,11,16,23,36);assert.ok(Math.abs(s.set-want)<4*60e3,'Denver sunset '+new Date(s.set).toISOString());
+ const h=C.sunTimes(38.88,-99.33,Date.UTC(2026,5,21,20));assert.ok(Math.abs(h.set-Date.UTC(2026,5,22,2,6))<5*60e3,'Hays June sunset '+new Date(h.set).toISOString());
+ assert.equal(C.sunTimes(80,0,Date.UTC(2026,11,21,12)),null);
+ const r=C.rankStops([{id:'short',fitState:'short',live:true,offMi:0},{id:'a',fitState:'fits',live:true,offMi:1,wxLevel:0,sunMin:90,hookups:3,pull:true},{id:'b',fitState:'unknown',live:null,offMi:1,wxLevel:null,sunMin:null},{id:'bad',fitState:'fits',live:true,offMi:0,critOnWayIn:1}],{duskMin:60});
+ assert.deepEqual(r.map(x=>x.id),['a','b']);assert.ok(r[1].why.every(w=>w[0]!=='ok'),'unknown never shows as ok');
+ const f=C.fuelRange({tankGal:48,mpg:10,pct:50,reservePct:20,drivenMi:44});assert.equal(Math.round(f.toReserveMi),100);assert.equal(C.fuelRange({tankGal:0,mpg:10,pct:50}),null);
+ console.log('STOP+FUEL OK');}

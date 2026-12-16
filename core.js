@@ -360,11 +360,68 @@
       steps: steps.map(st => ({ name: st.name || '', instruction: st.instruction || '', type: st.type, wp: st.way_points, exit: st.exit_number })) };
   }
 
+  // Sunrise and sunset (ms since epoch, UTC) for the solar day nearest `ms` at a place.
+  // Standard sunrise equation (NOAA / Meeus low precision), good to a few minutes. null where the sun does not set or rise.
+  function sunTimes(lat, lon, ms) {
+    const rad = Math.PI / 180, sin = x => Math.sin(x * rad), cos = x => Math.cos(x * rad);
+    const n = Math.round(ms / 864e5 + 2440587.5 - 2451545 + lon / 360);
+    const js = n - lon / 360;
+    const M = ((357.5291 + 0.98560028 * js) % 360 + 360) % 360;
+    const Cc = 1.9148 * sin(M) + 0.02 * sin(2 * M) + 0.0003 * sin(3 * M);
+    const lam = ((M + Cc + 180 + 102.9372) % 360 + 360) % 360;
+    const jt = 2451545 + js + 0.0053 * sin(M) - 0.0069 * sin(2 * lam);
+    const sd = sin(lam) * sin(23.4397), cd = Math.sqrt(1 - sd * sd);
+    const cw = (sin(-0.833) - sin(lat) * sd) / (cos(lat) * cd);
+    if (cw < -1 || cw > 1) return null;
+    const w = Math.acos(cw) / rad, toMs = j => (j - 2440587.5) * 864e5;
+    return { rise: toMs(jt - w / 360), set: toMs(jt + w / 360), noon: toMs(jt) };
+  }
+
+  // Rank overnight candidates. Every reason is tagged ok / warn / unk so unknown never reads as good.
+  // c: {fitState, live (true|false|null), offMi, detourMin (one way, or null), wxLevel (0|1|2|null), wxNote, hookups (0..3), pull (bool), sunMin (minutes before sunset, or null), critOnWayIn (n|null)}
+  function rankStops(cands, o) {
+    const dusk = o && o.duskMin != null ? o.duskMin : 60;
+    const out = [];
+    for (const c of cands) {
+      if (c.fitState === 'no' || c.fitState === 'short') continue;          // known not to fit: never recommended
+      if (c.critOnWayIn > 0) continue;                                      // a restriction on the drive in that could not be avoided
+      const why = []; let s = 0;
+      if (c.fitState === 'fits') { s += 25; why.push(['ok', c.fitNote || 'Posted length fits your trailer']); }
+      else if (c.fitState === 'tight') { s += 14; why.push(['warn', c.fitNote || 'Posted length is tight']); }
+      else { s += 8; why.push(['unk', 'Site length not posted: call to confirm it fits']); }
+      if (c.live === true) { s += 20; why.push(['ok', 'An open site that fits was confirmed just now']); }
+      else if (c.live === false) { why.push(['warn', 'No open site that fits was found']); }
+      else { s += 6; why.push(['unk', 'Availability unknown: no live source for this place']); }
+      if (c.detourMin != null) { s += 15 * Math.max(0, 1 - c.detourMin / 30); why.push([c.detourMin <= 15 ? 'ok' : 'warn', `About ${Math.round(c.detourMin)} min drive in from your route (truck-routed)`]); }
+      else { s += 12 * Math.max(0, 1 - c.offMi / 15); why.push(['unk', c.offMi < 0.3 ? 'Right by your route (drive-in time not checked)' : `${c.offMi.toFixed(1)} mi from your route in a straight line (drive-in time not checked)`]); }
+      if (c.wxLevel === 0) { s += 15; why.push(['ok', 'No weather flag where you turn off']); }
+      else if (c.wxLevel === 1) { s += 6; why.push(['warn', 'Weather caution near there: ' + (c.wxNote || '')]); }
+      else if (c.wxLevel === 2) { why.push(['warn', 'Stop-and-wait weather near there: ' + (c.wxNote || '')]); }
+      else { s += 7; why.push(['unk', 'Weather at arrival not loaded yet']); }
+      const am = Math.min(3, c.hookups || 0) / 3 * 7 + (c.pull ? 3 : 0);
+      s += am; if (c.hookups || c.pull) why.push(['ok', [c.hookups ? c.hookups + ' hookup type' + (c.hookups > 1 ? 's' : '') + ' listed' : '', c.pull ? 'pull-through listed' : ''].filter(Boolean).join(', ')]);
+      if (c.sunMin == null) { s += 4; why.push(['unk', 'Sunset not computed']); }
+      else if (c.sunMin >= dusk) { s += 10; why.push(['ok', `Parked ${fmtMin(c.sunMin)} before sunset`]); }
+      else if (c.sunMin >= 0) { s += 4; why.push(['warn', `Only ${fmtMin(c.sunMin)} before sunset (you asked for ${dusk} min)`]); }
+      else { why.push(['warn', `Arrive ${fmtMin(-c.sunMin)} after sunset`]); }
+      out.push(Object.assign({}, c, { score: s, why }));
+    }
+    return out.sort((a, b) => b.score - a.score);
+  }
+  function fmtMin(m) { m = Math.round(m); return m >= 60 ? Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m' : m + ' min'; }
+
+  // Fuel: miles left before you reach your reserve, from the tank level you entered and the miles driven since.
+  function fuelRange(f) {
+    if (!(f.tankGal > 0 && f.mpg > 0 && f.pct >= 0)) return null;
+    const usable = f.tankGal * Math.max(0, f.pct - (f.reservePct || 0)) / 100;
+    return { toReserveMi: Math.max(0, usable * f.mpg - (f.drivenMi || 0)), toEmptyMi: Math.max(0, f.tankGal * f.pct / 100 * f.mpg - (f.drivenMi || 0)), fullRangeMi: f.tankGal * (100 - (f.reservePct || 0)) / 100 * f.mpg };
+  }
+
   function fmtHrs(h) {
     const m = Math.round(h * 60);
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { sunTimes, rankStops, fmtMin, fuelRange, hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

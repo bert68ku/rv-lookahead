@@ -61,6 +61,9 @@ dialog form{padding:16px}dialog::backdrop{background:#0008}
 .live{background:var(--ok);color:var(--card);font-weight:800;border-radius:4px;padding:1px 7px;font-size:13px}
 .rep:empty{display:none}.repbox{background:var(--bg);border-radius:10px;padding:10px 12px;margin-top:6px;display:grid;gap:8px}
 .big{font-size:18px;font-weight:800}.big.ok{color:var(--ok)}.big.warn{color:var(--warn)}.big.bad{color:var(--bad)}.big.unk{color:var(--unk)}
+#best .bx{border:2px solid var(--primary);border-radius:12px;padding:12px;margin:0 0 12px;background:var(--card)}#best h3{margin:2px 0 4px;font-size:19px}#best .kick{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--primary)}
+.why{list-style:none;margin:8px 0;padding:0}.why li{padding:2px 0 2px 26px;position:relative}.why li::before{position:absolute;left:0;font-weight:800}.why .ok::before{content:'✓';color:var(--ok)}.why .warn::before{content:'!';color:var(--warn);left:5px}.why .unk::before{content:'?';color:var(--unk);left:4px}.why .unk{color:var(--mute)}
+.sun{font-weight:600}.sun.late{color:var(--bad)}.sun.close{color:var(--warn)}.din{margin:6px 0 0}.fp b.big{display:block}.fp input{width:5em;display:inline-block}
 table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;color:var(--mute);font-weight:600}td,th{padding:5px 8px 5px 0;border-bottom:1px solid var(--line)}td.n{text-align:right;white-space:nowrap}
 td a,a{color:var(--primary)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{height:120px;border-radius:8px;border:1px solid var(--line)}
 .btnlink{display:inline-block;background:var(--primary);color:var(--on-primary);text-decoration:none;font-weight:700;border-radius:8px;padding:10px 14px;justify-self:start}
@@ -143,7 +146,7 @@ td.nw{white-space:nowrap}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v31</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v32</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -207,6 +210,7 @@ td.nw{white-space:nowrap}
       <div style="flex:0 1 120px"><label for="stayN">Nights</label><select id="stayN"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>7</option></select></div>
     </div>
     <div class="busy" id="busy2" hidden role="status" aria-live="polite"><i></i><span></span></div>
+    <div id="best"></div>
     <div class="tabs" id="tabs"></div>
     <div id="list"></div>
     <div class="more" id="more"></div>
@@ -214,6 +218,7 @@ td.nw{white-space:nowrap}
   </section>
   <section data-sec="stops" class="card" id="poiCard" hidden>
     <h2 style="margin:0 0 6px;font-size:20px">Stops along your route</h2>
+    <details class="fuelbox" open><summary><b>Fuel plan</b></summary><div id="fuelPlan"><p class="note">Plan a route to load.</p></div></details>
     <details class="fuelbox"><summary><b>Fuel prices</b></summary><div id="fuel"><p class="note">Plan a route to load.</p></div></details>
     <div class="chips" id="poiChips"></div>
     <details id="poiFilt"><summary>Filters: <span id="poiFiltSum" class="note"></span></summary><div id="poiNeed"></div></details>
@@ -282,6 +287,10 @@ td.nw{white-space:nowrap}
       <div><label for="sPace">Pace (% slower than truck time)</label><input id="sPace" type="number" step="5" inputmode="numeric"></div>
       <div><label for="sRad">Search miles each side of route</label><input id="sRad" type="number" step="1" inputmode="numeric"></div>
       <div><label for="sHrs">Hours ahead</label><input id="sHrs" placeholder="3,4,5"></div>
+      <div><label for="sDusk">Be parked this many minutes before sunset</label><input id="sDusk" type="number" step="15" inputmode="numeric"></div>
+      <div><label for="sTank">Fuel tank size (gallons, 0 = not set)</label><input id="sTank" type="number" step="1" inputmode="decimal"></div>
+      <div><label for="sMpg">MPG while towing (0 = not set)</label><input id="sMpg" type="number" step="0.1" inputmode="decimal"></div>
+      <div><label for="sRes">Fuel reserve to keep (%)</label><input id="sRes" type="number" step="5" inputmode="numeric"></div>
     </div>
     <h3 style="margin:16px 0 0;font-size:17px">Live availability helper</h3>
     <p class="note">Optional. The helper is your own small server that holds the Recreation.gov and Campflare keys and checks which sites are open and long enough. Setup steps are in the README.</p>
@@ -295,8 +304,8 @@ td.nw{white-space:nowrap}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=31"></script>
-<script src="providers.js?v=31"></script>
-<script src="app.js?v=31"></script>
+<script src="core.js?v=32"></script>
+<script src="providers.js?v=32"></script>
+<script src="app.js?v=32"></script>
 </body>
 </html>
