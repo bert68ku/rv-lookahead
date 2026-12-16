@@ -59,14 +59,14 @@
           id = m.id;
         }
         const d = await H.call(`/rg/campground/${id}?start=${stay.start}&nights=${stay.nights}&len=${rig.trailerFt}`);
-        return finish({ source: 'Recreation.gov', url: d.url, sites: d.sites, maps: d.maps, note: d.availabilityOk ? '' : 'Live availability unavailable right now (' + (d.availabilityNote || 'no answer') + '). Site sizes still shown.' });
+        return finish({ source: 'Recreation.gov', url: d.url, sites: d.sites, maps: d.maps, offline: !d.availabilityOk, note: d.availabilityOk ? '' : 'Live availability unavailable right now (' + (d.availabilityNote || 'no answer') + '). Site sizes still shown.' });
       },
     },
   ];
 
   function finish(r) {
     const s = r.sites || [];
-    r.counts = { sites: s.length, open: s.filter(x => x.open).length, openFit: s.filter(x => x.open && x.fits).length, openUnknownFit: s.filter(x => x.open && x.fits == null).length };
+    r.counts = { sites: s.length, open: s.filter(x => x.open).length, openFit: s.filter(x => x.open && x.fits).length, openUnknownFit: s.filter(x => x.open && x.fits == null).length, unknown: s.filter(x => x.open == null).length };
     r.sites = s.slice().sort((a, b) => (b.open === true) - (a.open === true) || (b.fits === true) - (a.fits === true) || (b.maxFt || 0) - (a.maxFt || 0));
     return r;
   }

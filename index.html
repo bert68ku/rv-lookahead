@@ -60,7 +60,7 @@ dialog form{padding:16px}dialog::backdrop{background:#0008}
 @media(max-width:600px){header .rig{order:3;flex-basis:100%}}
 .live{background:var(--ok);color:var(--card);font-weight:800;border-radius:4px;padding:1px 7px;font-size:13px}
 .rep:empty{display:none}.repbox{background:var(--bg);border-radius:10px;padding:10px 12px;margin-top:6px;display:grid;gap:8px}
-.big{font-size:18px;font-weight:800}.big.ok{color:var(--ok)}.big.warn{color:var(--warn)}.big.bad{color:var(--bad)}
+.big{font-size:18px;font-weight:800}.big.ok{color:var(--ok)}.big.warn{color:var(--warn)}.big.bad{color:var(--bad)}.big.unk{color:var(--unk)}
 table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;color:var(--mute);font-weight:600}td,th{padding:5px 8px 5px 0;border-bottom:1px solid var(--line)}td.n{text-align:right;white-space:nowrap}
 td a,a{color:var(--primary)}.maps{display:flex;gap:8px;overflow-x:auto}.maps img{height:120px;border-radius:8px;border:1px solid var(--line)}
 .btnlink{display:inline-block;background:var(--primary);color:var(--on-primary);text-decoration:none;font-weight:700;border-radius:8px;padding:10px 14px;justify-self:start}
@@ -143,7 +143,7 @@ td.nw{white-space:nowrap}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v30</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v31</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -295,8 +295,8 @@ td.nw{white-space:nowrap}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=30"></script>
-<script src="providers.js?v=30"></script>
-<script src="app.js?v=30"></script>
+<script src="core.js?v=31"></script>
+<script src="providers.js?v=31"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>

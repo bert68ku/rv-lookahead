@@ -11,7 +11,9 @@ globalThis.fetch=async(u,o)=>{u=String(u);calls.push(u);
   {CampsiteID:1,CampsiteName:'A01',Loop:'A',PERMITTEDEQUIPMENT:[{EquipmentName:'Fifth Wheel',MaxLength:50},{EquipmentName:'Tent',MaxLength:0}],ATTRIBUTES:[{AttributeName:'Driveway Entry',AttributeValue:'Pull-Through'},{AttributeName:'Electricity Hookup',AttributeValue:'50'}]},
   {CampsiteID:2,CampsiteName:'A02',Loop:'A',PERMITTEDEQUIPMENT:[{EquipmentName:'Trailer',MaxLength:30}]},
   {CampsiteID:3,CampsiteName:'B01',Loop:'B',ATTRIBUTES:[{AttributeName:'Max Vehicle Length',AttributeValue:'60'}]},
-  {CampsiteID:4,CampsiteName:'B02',Loop:'B'}],METADATA:{RESULTS:{TOTAL_COUNT:4}}});}
+  {CampsiteID:4,CampsiteName:'B02',Loop:'B'},
+  {CampsiteID:5,CampsiteName:'C01',PERMITTEDEQUIPMENT:[{EquipmentName:'Fifth Wheel',MaxLength:35},{EquipmentName:'RV/Motorhome',MaxLength:50}]},
+  {CampsiteID:6,CampsiteName:'C02',PERMITTEDEQUIPMENT:[{EquipmentName:'RV/Motorhome',MaxLength:50},{EquipmentName:'Tent',MaxLength:0}]}],METADATA:{RESULTS:{TOTAL_COUNT:6}}});}
  if(u.includes('/media'))return Response.json({RECDATA:[{Title:'Campground Map',URL:'https://cdn.recreation.gov/map.jpg'},{Title:'Lake',URL:'https://x/lake.jpg'}]});
  if(u.includes('/availability/campground/')){const a=(s)=>({'2026-12-31T00:00:00Z':s,'2027-01-01T00:00:00Z':s});
    const jan=u.includes('2027-01');return Response.json({campsites:{
@@ -38,7 +40,9 @@ assert.equal((await go('/health',{Origin:'https://evil.com'}))[0],403);
 const [s1,m]=await go('/rg/match?lat=39.01&lon=-105.01&name=Bar%20CG');console.log(m);assert.equal(m.id,'232447');
 const [s2,d]=await go('/rg/campground/232447?start=2026-12-31&nights=2&len=45.4');
 console.log(s2,d.counts,d.maps,d.sites.map(x=>[x.name,x.maxFt,x.open,x.fits,x.pullThrough,x.hookups.join()]));
-assert.deepEqual(d.counts,{sites:4,open:3,openFit:1,openUnknownFit:1});
+assert.deepEqual(d.counts,{sites:6,open:3,openFit:1,openUnknownFit:1});
+{const c1=d.sites.find(x=>x.name==='C01'),c2=d.sites.find(x=>x.name==='C02');assert.equal(c1.maxFt,35,'fifth wheel limit, not motorhome');assert.equal(c1.fits,false);assert.equal(c2.towable,false);assert.equal(c2.fits,false);}
+assert.equal((await go('/rg/match?lat=39.03&lon=-105.03&name=Totally%20Different'))[1].id,null,'no weak match');
 assert.equal((await go('/cf/search'))[0],404);
 const [s3,e]=await go('/rg/campground/1?start=bad');assert.equal(s3,400);
 console.log('upstream calls',calls.length,'(second run should hit cache)');const n=calls.length;await go('/rg/campground/232447?start=2026-12-31&nights=2&len=45.4');console.log('new calls',calls.length-n);
@@ -57,7 +61,7 @@ console.log('TOMTOM OK');
 const r=await w.fetch(new Request('https://h.dev/here/route',{method:'POST',headers:{Origin:'https://bert68ku.github.io','X-App-Token':'tok','Content-Type':'application/json'},body:JSON.stringify(body)}),env,ctx);const j=await r.json();
 assert.equal(r.status,200,JSON.stringify(j));const last=globalThis.hereU.pop();console.log(decodeURIComponent(last).replace(/apiKey=\w+/,''));
 assert.ok(last.includes('vehicle%5Bheight%5D=411'));assert.ok(/shippedHazardousGoods\]=flammable(&|$)/.test(decodeURIComponent(last)));assert.ok(decodeURIComponent(last).includes('avoid[features]=dirtRoad'));assert.equal(j.request.avoidDirt,true);
-const pr=C.parseOrs(j);assert.equal(pr.coords.length,3);assert.equal(pr.summary.duration,3600);assert.deepEqual(pr.steps.map(s=>s.name),['I-70','Main St']);
+const pr=C.parseOrs(j);assert.ok(pr.time.every(Number.isFinite),'HERE timeline has no NaN');assert.equal(Math.round(pr.time[pr.time.length-1]),3600);assert.ok(decodeURIComponent(last).includes('spans=notices,names,routeNumbers,duration'));assert.equal(pr.coords.length,3);assert.equal(pr.summary.duration,3600);assert.deepEqual(pr.steps.map(s=>s.name),['I-70','Main St']);
 assert.equal(j.notices[0].details[0].maxHeight,390);assert.deepEqual(j.notices[0].at,[-105,39]);assert.equal(j.notices[0].located,true);assert.equal(j.notices[0].path.length,2);assert.equal(j.notices[1].code,'violatedAvoidDirtRoad');assert.equal(j.notices[1].located,false);
 assert.equal((await go('/health'))[1].here,true);console.log('HERE OK');}
 console.log('WORKER OK');

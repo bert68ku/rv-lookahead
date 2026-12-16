@@ -14,13 +14,15 @@
 
   // Cumulative seconds and meters at every route coordinate.
   // steps: [{duration, distance, way_points:[i0,i1]}] from ORS segments.
-  function buildTimeline(coords, steps) {
+  // total: whole-route seconds, used when the steps carry no usable durations (then time is spread by distance).
+  function buildTimeline(coords, steps, total) {
     const n = coords.length;
     const dist = new Array(n).fill(0);
     for (let i = 1; i < n; i++) dist[i] = dist[i - 1] + hav(coords[i - 1], coords[i]);
     const time = new Array(n).fill(0);
     let tBase = 0;
-    for (const st of steps) {
+    const usable = steps.length > 0 && steps.every(st => Number.isFinite(st.duration) && st.duration >= 0 && Array.isArray(st.way_points));
+    for (const st of usable ? steps : []) {
       const [i0, i1] = st.way_points;
       const span = dist[i1] - dist[i0];
       for (let i = i0 + 1; i <= i1; i++) {
@@ -31,7 +33,14 @@
     }
     // Guard against gaps between steps: keep time non-decreasing.
     for (let i = 1; i < n; i++) if (time[i] < time[i - 1]) time[i] = time[i - 1];
-    return { time, dist };
+    let approx = false;
+    if (n > 1 && !(time[n - 1] > 0 && time.every(Number.isFinite))) {
+      // No per-step times: spread the total drive time evenly by distance. Less exact, never NaN.
+      if (!(Number.isFinite(total) && total > 0 && dist[n - 1] > 0)) throw new Error('The route came back without usable drive times. Tap Plan route again.');
+      for (let i = 0; i < n; i++) time[i] = total * dist[i] / dist[n - 1];
+      approx = true;
+    }
+    return { time, dist, approx };
   }
 
   function nearestIndex(coords, pt, from = 0, to = coords.length - 1) {
@@ -106,10 +115,10 @@
   function lenFt(v) {
     if (!v) return null;
     const s = String(v).trim().toLowerCase();
-    let m = s.match(/^(\d+(?:\.\d+)?)\s*(?:'|ft|feet)/);
-    if (m) return +m[1];
-    m = s.match(/^(\d+)'\s*(\d+)"?$/);
+    let m = s.match(/^(\d+)\s*(?:'|ft|feet)\s*(\d+(?:\.\d+)?)\s*(?:"|in|inches)?$/);
     if (m) return +m[1] + m[2] / 12;
+    m = s.match(/^(\d+(?:\.\d+)?)\s*(?:'|ft|feet)/);
+    if (m) return +m[1];
     m = s.match(/^(\d+(?:\.\d+)?)\s*m$/);
     if (m) return +m[1] / FT;
     // Bare number: OSM says meters, but US mappers often type feet.
@@ -129,8 +138,10 @@
       const f = lenFt(tags[k]);
       if (f) {
         if (f >= rig.trailerFt + 2) return { state: 'fits', note: `Posted max ${Math.round(f)} ft` };
-        if (f >= rig.trailerFt - 1) return { state: 'tight', note: `Posted max ${Math.round(f)} ft, tight` };
-        return { state: 'short', note: `Posted max ${Math.round(f)} ft` };
+        // A posted maximum is a limit: anything under your trailer length is too short, never "tight".
+        const show = Math.round(f * 10) / 10;
+        if (f >= rig.trailerFt) return { state: 'tight', note: `Posted max ${show} ft, tight` };
+        return { state: 'short', note: `Posted max ${show} ft, under your ${rig.trailerFt} ft` };
       }
     }
     const hint = tags.tourism === 'caravan_site' ? 'RV park, length not posted' : 'Length not posted';
@@ -344,8 +355,8 @@
     const coords = f.geometry.coordinates.map(c => [c[0], c[1]]);
     const steps = [];
     for (const seg of f.properties.segments || []) for (const st of seg.steps || []) steps.push(st);
-    const tl = buildTimeline(coords, steps);
-    return { coords, time: tl.time, dist: tl.dist, summary: f.properties.summary || {},
+    const tl = buildTimeline(coords, steps, (f.properties.summary || {}).duration);
+    return { coords, time: tl.time, dist: tl.dist, timeApprox: tl.approx, summary: f.properties.summary || {},
       steps: steps.map(st => ({ name: st.name || '', instruction: st.instruction || '', type: st.type, wp: st.way_points, exit: st.exit_number })) };
   }
 

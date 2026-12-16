@@ -59,3 +59,14 @@ assert.equal(C6.classifyPoi({highway:'rest_area'}),'rest');assert.equal(C6.class
 assert.equal(C6.classifyPoi({amenity:'fuel',brand:'Shell'}),'fuel');assert.equal(C6.classifyPoi({amenity:'fast_food'}),'food');assert.equal(C6.classifyPoi({amenity:'sanitary_dump_station'}),'dump');
 assert.equal(C6.classifyPoi({amenity:'fuel',name:'Petro Stopping Center'}),'truck');
 const q=C6.poiQuery([{min_latitude:39,min_longitude:-100,max_latitude:39.1,max_longitude:-99.9}]);assert(q.includes('rest_area|services'));assert(q.includes('camp_site|caravan_site'));assert.equal(C6.classifyPoi({tourism:'caravan_site'}),'camp');assert.equal(C6.classifyPoi({tourism:'camp_site',caravans:'no'}),null);assert.equal(C6.classifyPoi({tourism:'camp_site'}),'camp');console.log('POI OK');}
+
+// v31: outside review regressions
+{const co=[[-105,39],[-104.5,39],[-104,39]];
+ const bad=C.buildTimeline(co,[{way_points:[0,1]},{way_points:[1,2]}],3600);   // HERE steps without durations
+ assert.ok(bad.time.every(Number.isFinite),'no NaN');assert.equal(bad.time[0],0);assert.ok(Math.abs(bad.time[1]-1800)<5);assert.equal(Math.round(bad.time[2]),3600);assert.equal(bad.approx,true);
+ assert.throws(()=>C.buildTimeline(co,[{way_points:[0,2]}],undefined));
+ const good=C.buildTimeline(co,[{duration:600,way_points:[0,1]},{duration:3000,way_points:[1,2]}],3600);assert.equal(good.time[1],600);assert.equal(good.time[2],3600);assert.equal(good.approx,false);
+ assert.ok(Math.abs(C.lenFt("45'11\"")-45.9167)<0.01);assert.ok(Math.abs(C.lenFt("45 ft 6 in")-45.5)<0.01);assert.equal(C.lenFt("45'"),45);
+ const rg={trailerFt:45.4};
+ assert.equal(C.fit({maxlength:"45 ft"},rg).state,'short');assert.equal(C.fit({maxlength:"46 ft"},rg).state,'tight');assert.equal(C.fit({maxlength:"48 ft"},rg).state,'fits');assert.equal(C.fit({maxlength:"45'11\""},rg).state,'tight');
+ console.log('REVIEW FIXES OK');}

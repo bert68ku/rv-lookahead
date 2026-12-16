@@ -24,6 +24,8 @@ const reports = {};   // campground id -> availability report
 const helperOn = () => !!(P.helper.url && !P.helper.caps.error && P.helper.caps.ok);
 
 const rig = () => ({ heightFt: +S.heightFt, widthFt: +S.widthFt, trailerFt: +S.trailerFt, totalFt: +S.totalFt, weightLb: +S.weightLb });
+const rigKey = r => r ? [r.heightFt, r.widthFt, r.trailerFt, r.totalFt, r.weightLb, r.hazmat ? 1 : 0].join('|') : '';
+const routeStale = () => !!(route && route.rig && rigKey(route.rig) !== rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })));
 const pace = () => 1 + (+S.pacePct || 0) / 100;
 const hoursList = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
 // Busy bar: shows what is running right now, in both the trip card and the results card.
@@ -227,7 +229,8 @@ function summary() {
     `<div>Left to drive<b>${Math.round(leftMi)} mi</b></div>` +
     `<div>At your pace<b>${C.fmtHrs(leftH)}</b></div>` +
     `<div>To<b style="font-size:16px;white-space:normal">${esc(route.to || 'Destination')}</b></div>` +
-    `<div class="note" style="flex-basis:100%">Routed by ${esc(route.source || 'OpenRouteService')} for ${S.heightFt} ft tall, ${S.totalFt} ft, ${Math.round(S.weightLb).toLocaleString()} lb</div>` +
+    `<div class="note" style="flex-basis:100%">Routed by ${esc(route.source || 'OpenRouteService')} for ${(route.rig || rig()).heightFt} ft tall, ${(route.rig || rig()).totalFt} ft, ${Math.round((route.rig || rig()).weightLb).toLocaleString()} lb${route.timeApprox ? ' · arrival times estimated from average speed' : ''}</div>` +
+    (routeStale() ? '<div class="nb err" style="flex-basis:100%"><b>Your rig settings changed after this route was planned.</b> This route was checked for the old size. Tap Plan route again before you rely on it.</div>' : '') +
     noticeHtml() +
     (off ? `<div class="err" style="flex-basis:100%">You are ${Math.round(route._offRoute / C.MI)} mi off this route, so times count from the route start.</div>` : '');
   $('sumCard').hidden = false;
@@ -317,6 +320,7 @@ async function searchCamps() {
   busy(`Step 1 of ${steps}: finding campgrounds along ${miles} miles of route`);
   $('list').innerHTML = '<p class="note">Searching...</p>';
   $('refresh').disabled = true;
+  let liveErr = '';
   try {
     const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI), m => busy(`Step 1 of ${steps}: campgrounds along ${miles} mi, ${m}`));
     results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig()).filter(r => r.offMi <= +S.radiusMi);
@@ -324,12 +328,13 @@ async function searchCamps() {
       status('Checking live availability for ' + stayLabel() + '...');
       busy(`Step 2 of 2: found ${results.length} campgrounds, checking which have an open site ${stayLabel()} that fits your rig`);
       try { results = mergeLive(results, await liveSearch(si, bands, win)); }
-      catch (e) { status('Live availability search failed: ' + e.message, true); }
+      catch (e) { liveErr = e.message; }
     }
     lastSearchT = route.time[si];
     const at = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const live = results.filter(r => r.live).length;
-    status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} with an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
+    if (liveErr) status(`Found ${results.length} places. Live availability check FAILED (${liveErr}), so open sites are unknown, not sold out. Updated ${at}.`, true);
+    else status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} with an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
     if (!curBand || !bands.some(b => b.h === curBand)) curBand = bands[0].h;
     renderList();
   } catch (e) { status(e.message, true); $('list').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
@@ -372,7 +377,9 @@ async function liveSearch(si, bands, win) {
 }
 
 function mergeLive(osm, live) {
-  const near = (a, b) => C.hav([a.lon, a.lat], [b.lon, b.lat]) < 600;
+  // Same place only: within 150 m, or within 600 m and sharing a real name word. Two neighbors on one lake stay separate.
+  const words = n => String(n || '').toLowerCase().split(/\W+/).filter(x => x.length > 3 && !/^(camp|campground|park|resort|state|national|area|recreation|lake|river)$/.test(x));
+  const near = (a, b) => { const m = C.hav([a.lon, a.lat], [b.lon, b.lat]); if (m < 150) return true; if (m >= 600) return false; const wb = words(b.name); return words(a.name).some(x => wb.includes(x)); };
   const rest = osm.filter(o => !live.some(l => near(l, o)));
   for (const l of live) { const o = osm.find(x => near(l, x)); if (o) { l.osm = o; if (!l.tags.website) l.tags.website = o.tags.website; } }
   const rank = { fits: 0, tight: 1, unknown: 2, short: 3, no: 4 };
@@ -460,9 +467,12 @@ function reportHtml(r, d) {
   if (d.none) return `<p class="note">${esc(d.note)} Call or use the website and park map links above.</p>`;
   const c = d.counts, len = Math.round(rig().trailerFt);
   const head = c.openFit ? `<b class="big ok">${c.openFit} open site${c.openFit > 1 ? 's' : ''} fit ${len} ft</b>`
-    : c.open ? `<b class="big warn">${c.open} open, ${c.openUnknownFit} with length not listed</b>` : `<b class="big bad">No open sites ${esc(stayLabel())}</b>`;
+    : c.open ? `<b class="big warn">${c.open} open, ${c.openUnknownFit} with length not listed</b>`
+    : d.offline || (c.sites && c.unknown === c.sites) ? `<b class="big unk">Availability unknown: the source did not answer</b>`
+    : c.unknown ? `<b class="big warn">No confirmed open sites. ${c.unknown} of ${c.sites} could not be checked</b>`
+    : `<b class="big bad">No open sites ${esc(stayLabel())}</b>`;
   const rows = d.sites.filter(s => s.open).slice(0, 12).map(s => `<tr><td>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}</td><td>${esc(s.loop || '')}</td>
-    <td class="n">${s.maxFt ? esc(Math.round(s.maxFt)) + ' ft' : 'n/a'}</td><td>${s.fits === true ? 'Fits' : s.fits === false ? 'Too short' : 'Ask'}${s.pullThrough ? ', pull-through' : ''}${s.hookups && s.hookups.length ? ', ' + esc(s.hookups.join(' ')) : ''}</td></tr>`).join('');
+    <td class="n">${s.maxFt ? esc(Math.round(s.maxFt)) + ' ft' : 'n/a'}</td><td>${s.fits === true ? 'Fits' : s.fits === false ? (s.towable === false ? 'No trailers listed' : 'Too short') : 'Ask'}${s.pullThrough ? ', pull-through' : ''}${s.hookups && s.hookups.length ? ', ' + esc(s.hookups.join(' ')) : ''}</td></tr>`).join('');
   const maps = (d.maps || []).slice(0, 3).map(m => /^https:/i.test(m.url) ? `<a href="${esc(m.url)}" target="_blank" rel="noopener"><img src="${esc(m.url)}" alt="${esc(m.title || 'Park map')}" loading="lazy"></a>` : '').join('');
   return `<div class="repbox">${head}<span class="note"> of ${c.sites} sites, ${esc(stayLabel())}. Source: ${esc(d.source)}.</span>
     ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
@@ -1084,6 +1094,8 @@ $('testKey').addEventListener('click', async () => {
   } catch (e) { out.textContent = 'Could not reach OpenRouteService: ' + e.message; }
 });
 $('findTo').addEventListener('click', () => find('to', 'toHits', h => { toPt = h.pt; $('to').value = h.label; status('Destination set. Tap Plan.'); }));
+$('to').addEventListener('input', () => { toPt = null; $('toHits').innerHTML = ''; });      // edited text no longer matches the picked place
+$('from').addEventListener('input', () => { fromPt = null; $('fromHits').innerHTML = ''; });
 $('to').addEventListener('keydown', e => { if (e.key === 'Enter') $('findTo').click(); });
 $('from').addEventListener('keydown', e => { if (e.key === 'Enter') find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; }); });
 
@@ -1096,7 +1108,7 @@ $('plan').addEventListener('click', async () => {
     if (!a) { if ($('from').value.trim()) { await find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; $('plan').click(); }); return; } a = here || await locate(); }
     status('Planning an RV-safe route...'); busy('Planning an RV-safe route for your rig...'); $('plan').disabled = true;
     const r = await getRoute(a, toPt);
-    route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
+    route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now(), rig: Object.assign(rig(), { hazmat: !!S.hazmat }), ends: [a, toPt] });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null; tripOpen = false; wxRows = null; trafficOut = null;
     const camps = searchCamps();   // starts its map-server request first so campgrounds are not stuck behind stops
@@ -1119,7 +1131,16 @@ $('setForm').addEventListener('submit', e => {
   if (!hoursList().length) S.hours = DEF.hours;
   S.hazmat = $('sHaz').checked; S.hide = $('sHide').checked;
   store.set('settings', S);
-  connectHelper().then(() => { if (route) { curBand = null; searchCamps(); } });
+  connectHelper().then(async () => {
+    if (!route) return;
+    if (routeStale()) {
+      // Size, weight or propane setting changed: the old route was checked for a different rig. Plan it again.
+      summary();
+      if (route.ends) { fromPt = route.ends[0]; toPt = route.ends[1]; if (!$('to').value.trim()) $('to').value = route.to || ''; status('Rig settings changed. Planning the route again for the new size...'); $('plan').click(); return; }
+      status('Rig settings changed. Tap Plan route again: this route was checked for the old size.', true);
+    }
+    curBand = null; searchCamps();
+  });
 });
 
 // ---------- Start ----------
@@ -1184,13 +1205,15 @@ else if (!S.key) status('Start in Settings: paste your free OpenRouteService key
     $('tBuild').disabled = true; tl.clearLayers();
     try {
       let from = fromPt || here || await locate(), fromLabel = $('from').value || 'Your location', day = T.start;
-      const legs = [];
+      const legs = []; let used = 0;
       for (let i = 0; i < T.stops.length; i++) {
         busy(`Trip plan: routing leg ${i + 1} of ${T.stops.length} to ${T.stops[i].label}`);
         const r = await getRoute(from, T.stops[i].pt);
         const hrs = (r.summary.duration || r.time[r.time.length - 1]) * pace() / 3600, mi = (r.summary.distance || r.dist[r.dist.length - 1]) / C.MI;
-        const days = Math.max(1, Math.ceil(hrs / T.maxHrs));
+        // Hours already driven today carry over a 0-night stop, so two legs cannot stack past the daily limit.
+        const tot = used + hrs, days = Math.max(1, Math.ceil(tot / T.maxHrs - 1e-9));
         const arrive = add(day, days - 1), leave = add(arrive, T.stops[i].nights);
+        used = T.stops[i].nights > 0 ? 0 : tot - (days - 1) * T.maxHrs;
         legs.push({ i, from, fromLabel, to: T.stops[i], r, hrs, mi, days, depart: day, arrive, leave, nights: T.stops[i].nights });
         L.polyline(r.coords.map(c => [c[1], c[0]]), { color: '#0b5cad', weight: 5, opacity: .9, dashArray: i % 2 ? '14 9' : null }).addTo(tl);
         L.marker([T.stops[i].pt[1], T.stops[i].pt[0]], { icon: L.divIcon({ className: 'pin sq', html: `<span style="background:#263238">${LET[i]}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })

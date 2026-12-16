@@ -140,7 +140,9 @@ export default {
         const list = (d.RECDATA || []).filter(f => /campground/i.test(f.FacilityTypeDescription || ''));
         list.forEach(f => { f._d = Math.hypot(f.FacilityLatitude - lat, (f.FacilityLongitude - lon) * Math.cos(lat * Math.PI / 180)); f._n = name && name.split(/\W+/).filter(w => w.length > 3 && (f.FacilityName || '').toLowerCase().includes(w)).length; });
         list.sort((a, b) => b._n - a._n || a._d - b._d);
-        const f = list[0];
+        // Only accept a confident match: a shared name word, or the same spot (about 250 m) when it is the only campground there.
+        const ok = x => x._n > 0 || (x._d < 0.0023 && list.filter(y => y._d < 0.0023).length === 1);
+        const f = list[0] && ok(list[0]) ? list[0] : null;
         return json(f ? { id: String(f.FacilityID), name: f.FacilityName, reservable: !!f.Reservable, url: `${RG}/camping/campgrounds/${f.FacilityID}` } : { id: null });
       }
 
@@ -157,7 +159,7 @@ export default {
           const st = a ? dates.map(d => a[d + 'T00:00:00Z'] || 'Unknown') : null;
           const open = st ? st.every(x => /^(Available|Open)$/i.test(x)) : null;
           const fcfs = st ? st.some(x => /walk|first/i.test(x)) : false;
-          return { ...s, open, fcfs, status: st ? st[0] : 'Unknown', fits: s.maxFt == null ? null : s.maxFt >= len };
+          return { ...s, open, fcfs, status: st ? st[0] : 'Unknown', fits: s.towable === false ? false : s.maxFt == null ? null : s.maxFt >= len };
         });
         const maps = media.filter(x => /map/i.test((x.Title || '') + ' ' + (x.Description || ''))).map(x => ({ title: x.Title, url: x.URL }));
         return json({
@@ -221,7 +223,7 @@ async function hereRoute(b, env) {
   // Fall back step by step if HERE rejects an option (400), simplest last.
   const hz = R.hazmat ? ['flammable,gas', 'flammable'] : [null];
   const tries = [];
-  for (const dirt of [true, false]) for (const h of hz) for (const s of ['notices,names,routeNumbers', 'notices']) tries.push([dirt, h, s]);
+  for (const dirt of [true, false]) for (const h of hz) for (const s of ['notices,names,routeNumbers,duration', 'notices,names,routeNumbers', 'notices']) tries.push([dirt, h, s]);
   let r, j, used = {};
   for (const [dirt, h, sv] of tries) {
     sp.set('spans', sv);
@@ -247,7 +249,7 @@ async function hereRoute(b, env) {
     for (let i = 0; i < spans.length; i++) {
       const a = spans[i].offset, z = i + 1 < spans.length ? spans[i + 1].offset : pts.length - 1;
       const name = spans[i].routeNumbers?.[0]?.value || spans[i].names?.[0]?.value || '';
-      if (z > a) steps.push({ name, instruction: '', type: 6, way_points: [base + a, base + z] });
+      if (z > a) steps.push({ name, instruction: '', type: 6, duration: spans[i].duration, way_points: [base + a, base + z] });   // span duration in seconds; the app spreads the total by distance if it is missing
       for (const ni of spans[i].notices || []) {
         const n = (s.notices || [])[ni]; if (!n) continue;
         const prev = notices.find(x => x.code === n.code && x.title === n.title && x.endIdx === base + a - 0 && x.path);
@@ -294,13 +296,19 @@ async function ridbSites(ctx, env, id) {
     const rows = d.RECDATA || [];
     for (const s of rows) {
       const eq = (s.PERMITTEDEQUIPMENT || []).map(e => ({ name: e.EquipmentName, ft: +e.MaxLength || 0 }));
-      const big = eq.filter(e => /fifth|trailer|rv|motorhome/i.test(e.name) && e.ft > 0);
       const attr = Object.fromEntries((s.ATTRIBUTES || []).map(a => [a.AttributeName, a.AttributeValue]));
       const vl = parseFloat(attr['Max Vehicle Length']);
-      const maxFt = big.length ? Math.max(...big.map(e => e.ft)) : (vl > 0 ? vl : null);
+      // Use the limit for a fifth wheel; if the site does not list one, the trailer limit. Never a motorhome's longer limit.
+      const fw = eq.filter(e => /fifth/i.test(e.name)), tr = eq.filter(e => /trailer/i.test(e.name));
+      const mine = fw.length ? fw : tr;
+      const top = l => { const f = l.filter(e => e.ft > 0).map(e => e.ft); return f.length ? Math.max(...f) : null; };
+      let maxFt, towable;
+      if (mine.length) { towable = true; maxFt = top(mine) ?? (vl > 0 ? vl : null); }
+      else if (eq.length) { towable = false; maxFt = top(eq.filter(e => /rv|motorhome/i.test(e.name))) ?? (vl > 0 ? vl : null); }   // equipment listed, no trailer or fifth wheel among it
+      else { towable = null; maxFt = vl > 0 ? vl : null; }
       out.push({
-        id: String(s.CampsiteID), name: s.CampsiteName, loop: s.Loop, type: s.CampsiteType, maxFt,
-        fifthWheel: eq.some(e => /fifth/i.test(e.name)),
+        id: String(s.CampsiteID), name: s.CampsiteName, loop: s.Loop, type: s.CampsiteType, maxFt, towable,
+        fifthWheel: fw.length > 0,
         pullThrough: /pull/i.test(attr['Driveway Entry'] || ''), hookups: [attr['Electricity Hookup'] && 'Power ' + attr['Electricity Hookup'], /yes/i.test(attr['Water Hookup'] || '') && 'Water', /yes/i.test(attr['Sewer Hookup'] || '') && 'Sewer'].filter(Boolean),
         url: `${RG}/camping/campsites/${s.CampsiteID}`,
       });
