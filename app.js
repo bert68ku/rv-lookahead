@@ -61,25 +61,26 @@ let baseName = localStorage.getItem('rvla.base'); if (!BASE[baseName]) baseName 
 BASE[baseName].addTo(map);
 L.control.layers(BASE, null, { position: 'topright' }).addTo(map);
 L.control.scale({ imperial: true, metric: false }).addTo(map);
-const zcls = () => map.getContainer().classList.toggle('zfar', map.getZoom() < 8);
-map.on('zoomend', zcls); zcls();
+const zcls = () => { const far = map.getZoom() < 8; map.getContainer().classList.toggle('zfar', far); if (true) { if (far) map.removeLayer(lyr.poi); else map.addLayer(lyr.poi); } };
+map.on('zoomend', zcls);
 map.on('baselayerchange', e => { try { localStorage.setItem('rvla.base', e.name); } catch {} });
 const lyr = { poi: L.layerGroup().addTo(map), traffic: L.layerGroup().addTo(map), future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), notice: L.layerGroup().addTo(map) };
+zcls();
 const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
-const FITCOL = { fits: '#1f8a4c', tight: '#c27a00', unknown: '#6b7a72', short: '#c0392b', no: '#c0392b' };
+const FITCOL = { fits: '#18794e', tight: '#8a5a00', unknown: '#5f6b76', short: '#b3261e', no: '#b3261e' };
 const ll = c => [c[1], c[0]];
 
 function drawRoute() {
   drawNotices();
   lyr.route.clearLayers();
   if (!route) return;
-  const line = L.polyline(route.coords.map(ll), { color: '#1e6fd9', weight: 5, opacity: .85 }).addTo(lyr.route);
-  L.circleMarker(ll(route.coords[route.coords.length - 1]), { radius: 8, color: '#fff', weight: 3, fillColor: '#00593a', fillOpacity: 1 }).bindTooltip('Destination').addTo(lyr.route);
+  const line = L.polyline(route.coords.map(ll), { color: '#6d28d9', weight: 5, opacity: .85 }).addTo(lyr.route);
+  L.circleMarker(ll(route.coords[route.coords.length - 1]), { radius: 8, color: '#fff', weight: 3, fillColor: '#18794e', fillOpacity: 1 }).bindTooltip('Destination').addTo(lyr.route);
   map.fitBounds(line.getBounds(), { padding: [20, 20] });
 }
 function drawMe() {
   lyr.me.clearLayers();
-  if (here) L.circleMarker(ll(here), { radius: 9, color: '#fff', weight: 3, fillColor: '#1e6fd9', fillOpacity: 1 }).bindTooltip('You').addTo(lyr.me);
+  if (here) L.circleMarker(ll(here), { radius: 9, color: '#fff', weight: 3, fillColor: '#6d28d9', fillOpacity: 1 }).bindTooltip('You').addTo(lyr.me);
 }
 
 // ---------- Position along route ----------
@@ -134,7 +135,7 @@ function noticeHtml() {
   const ns = noticeList();
   const caveat = '<span class="note"> Based on HERE map data, which can be missing or out of date. Not a guarantee: obey posted signs.</span>';
   if (!ns.length) return `<div class="nb ok" style="flex-basis:100%"><b>HERE reported nothing on this route it couldn't avoid</b> for ${S.heightFt} ft tall, ${S.totalFt} ft, ${Math.round(S.weightLb).toLocaleString()} lb${route.avoidDirt === false ? '' : ', unpaved roads avoided'}.${caveat}</div>`;
-  const row = n => `<li><span class="tag" style="background:${isCrit(n) ? '#c0392b' : '#c27a00'}">${isCrit(n) ? 'Could not avoid' : 'Caution'}</span> ${esc(noticeText(n))}` +
+  const row = n => `<li><span class="tag" style="background:${isCrit(n) ? 'var(--bad)' : 'var(--warn)'}">${isCrit(n) ? 'Could not avoid' : 'Caution'}</span> ${esc(noticeText(n))}` +
     (n.at ? ` · <a href="#" data-nat="${n.at[1]},${n.at[0]}">show on map</a>${n.mi != null ? ' (mile ' + Math.round(n.mi) + ')' : ''}` : ' · <i>HERE did not say where on the route</i>') +
     ` <span class="note">[HERE ${esc(n.code || '')}]</span></li>`;
   const crit = ns.filter(isCrit).length;
@@ -144,14 +145,57 @@ function drawNotices() {
   lyr.notice.clearLayers();
   for (const n of noticeList()) {
     if (!n.at) continue;
-    const col = isCrit(n) ? '#c0392b' : '#c27a00';
+    const col = isCrit(n) ? '#b3261e' : '#8a5a00';
     if (n.path && n.path.length > 1) L.polyline(n.path.map(c => [c[1], c[0]]), { color: col, weight: 9, opacity: .55 }).addTo(lyr.notice);
     if (route && n.mi == null) { const k = C.nearestIndex(route.coords, n.at, 0, route.coords.length - 1).index; n.mi = route.dist[k] / C.MI; }
     L.marker([n.at[1], n.at[0]], { icon: L.divIcon({ className: 'nt' + (isCrit(n) ? '' : ' cau'), html: '⚠', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 1000 })
       .bindPopup(`<b>${esc(noticeText(n))}</b><br>Source: HERE notice ${esc(n.code || '')}${n.mi != null ? '<br>About mile ' + Math.round(n.mi) + ' of the route' : ''}`).addTo(lyr.notice);
   }
 }
-document.addEventListener('click', e => { const l = e.target.closest('a[data-nat]'); if (!l) return; e.preventDefault(); const [la, lo] = l.dataset.nat.split(',').map(Number); map.setView([la, lo], 15); $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+document.addEventListener('click', e => { const l = e.target.closest('a[data-nat]'); if (!l) return; e.preventDefault(); const [la, lo] = l.dataset.nat.split(',').map(Number); map.setView([la, lo], 15); goMap(); });
+
+// ---------- Sections (one at a time) and the "what's ahead" strip ----------
+const isPhone = () => matchMedia('(max-width:959px)').matches;
+let view = store.get('view', 'camps');
+function showView(v) {
+  if (!route) return;
+  if (v === 'map' && !isPhone()) v = 'camps';
+  view = v; store.set('view', v);
+  $('secnav').hidden = false;
+  document.querySelectorAll('[data-sec]').forEach(el => el.classList.toggle('off', el.dataset.sec !== v));
+  document.querySelectorAll('#secnav button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
+  if (v === 'map') setTimeout(() => map.invalidateSize(), 50);
+}
+function goMap() { if (isPhone()) { showView('map'); window.scrollTo({ top: 0 }); } else goMap(); }
+$('secnav').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) showView(b.dataset.v); });
+let wxRows = null, trafficOut = null, tripOpen = false;
+// Merge neighbouring forecast points that carry the same flag into one stretch.
+function wxStretches(rows) {
+  const out = [];
+  for (const x of rows) {
+    const key = x.level + '|' + x.notes.join(', '), last = out[out.length - 1];
+    if (last && last.key === key) { last.b = x; last.n++; last.gust = Math.max(last.gust, x.w.gust); last.cross = Math.max(last.cross, x.w.crossGust); last.tmin = Math.min(last.tmin, x.w.temp); last.tmax = Math.max(last.tmax, x.w.temp); }
+    else out.push({ key, level: x.level, notes: x.notes, a: x, b: x, n: 1, gust: x.w.gust, cross: x.w.crossGust, tmin: x.w.temp, tmax: x.w.temp });
+  }
+  return out;
+}
+function renderNow() {
+  if (!route) { $('now').hidden = true; return; }
+  const it = [];
+  if (!/^HERE/.test(route.source || '')) it.push({ l: 1, hrs: -1, text: 'Clearances unknown: routed by the backup router', v: 'roads' });
+  else { const c = noticeList().filter(isCrit).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} the route could not avoid`, v: 'roads' }); }
+  for (const s of wxStretches(wxRows || [])) if (s.level) it.push({ l: s.level, hrs: s.a.p.hrs, text: `${etaText(s.a.p.hrs)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather' });
+  for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.road || 'On route'}, ${o.desc}`, v: 'roads' });
+  it.sort((x, y) => y.l - x.l || x.hrs - y.hrs);
+  const wait = [wxRows ? '' : 'weather', trafficOut ? '' : (helperOn() && P.helper.caps.tomtom ? 'traffic' : '')].filter(Boolean);
+  $('now').hidden = false;
+  $('now').innerHTML = '<h2>What\'s ahead</h2>' + (it.length
+    ? it.slice(0, 3).map(x => `<button type="button" class="h l${x.l}" data-v="${x.v}"><span>${esc(x.text)}</span><i>${x.l === 2 ? 'Stop and check' : 'Caution'} ›</i></button>`).join('') + (it.length > 3 ? `<p class="note">Plus ${it.length - 3} more flagged. See Weather and Route.</p>` : '')
+    : `<button type="button" class="h l0" data-v="weather"><span>Nothing flagged in weather, traffic or route restrictions.</span><i>Not a guarantee ›</i></button>`) +
+    (wait.length ? `<p class="note">Still loading: ${wait.join(', ')}.</p>` : '');
+}
+$('now').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) { showView(b.dataset.v); $('secnav').scrollIntoView({ block: 'start', behavior: 'smooth' }); } });
+$('tripEdit').addEventListener('click', () => { tripOpen = !tripOpen; $('tripForm').hidden = !tripOpen; $('tripCard').classList.toggle('done', !tripOpen); $('tripEdit').textContent = tripOpen ? 'Close' : 'Edit'; });
 
 function summary() {
   if (!route) { $('sumCard').hidden = true; return; }
@@ -169,6 +213,9 @@ function summary() {
     (off ? `<div class="err" style="flex-basis:100%">You are ${Math.round(route._offRoute / C.MI)} mi off this route, so times count from the route start.</div>` : '');
   $('sumCard').hidden = false;
   route._offRoute = 0;
+  $('tripTxt').textContent = `To ${route.to || 'destination'} · ${Math.round(leftMi)} mi · ${C.fmtHrs(leftH)}`;
+  $('tripLine').hidden = false; $('tripForm').hidden = !tripOpen; $('tripCard').classList.toggle('done', !tripOpen); $('tripEdit').textContent = tripOpen ? 'Close' : 'Edit';
+  showView(view); renderNow();
 }
 
 // ---------- Network ----------
@@ -373,7 +420,7 @@ function renderList() {
     L.marker([r.lat, r.lon], { zIndexOffset: on ? 1000 : 0, opacity: on ? 1 : .55,
       icon: L.divIcon({ className: 'pin', html: `<span style="background:${FITCOL[r.fit.state]}">${r.num}</span>`, iconSize: [28, 28], iconAnchor: [14, 14] }) })
       .bindPopup(`<b>#${r.num} ${esc(r.name)}</b><br>${esc(r.kind)}, ${esc(r.fit.note)}<br>${C.fmtHrs(r.hrs)} ahead`)
-      .on('click', () => { curBand = r.band; renderList(); const el = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); el && el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); })
+      .on('click', () => { curBand = r.band; showView('camps'); renderList(); const el = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); el && el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); })
       .addTo(lyr.camps)._rid = r.id;
   }
 }
@@ -384,7 +431,7 @@ $('list').addEventListener('click', e => {
   const r = results.find(x => x.id === h.dataset.id); if (!r) return;
   map.setView([r.lat, r.lon], 12);
   lyr.camps.eachLayer(m => { if (m._rid === r.id) m.openPopup(); });
-  $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  goMap();
 });
 $('refresh').addEventListener('click', () => { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); });
 
@@ -470,16 +517,22 @@ async function routeWeather() {
       return Object.assign({ p, w, mi: (route.dist[p.idx] - route.dist[si]) / C.MI }, C.rateWeather(w));
     }).filter(Boolean);
     lyr.wx.clearLayers();
-    const col = ['#1f8a4c', '#c27a00', '#c0392b'];
+    const col = ['#18794e', '#8a5a00', '#b3261e'];
     rows.forEach(x => L.marker(ll(route.coords[x.p.idx]), { icon: wxIcon(x, col[x.level]), zIndexOffset: 500 })
       .bindTooltip(`${wmo(x.w.code)[1]} · ` + `${etaText(x.p.hrs)}: ${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph` + (x.notes.length ? ' · ' + x.notes.join(', ') : '')).addTo(lyr.wx));
     const worst = rows.reduce((a, b) => b.level > a.level ? b : a, rows[0] || { level: 0, notes: [] });
     const head = worst.level === 2 ? `<p class="big bad">Stop-and-wait weather around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>`
       : worst.level === 1 ? `<p class="big warn">Use caution around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>` : '<p class="big ok">No wind, snow or ice flags on this route.</p>';
-    $('wxBody').innerHTML = head + `<div class="scroll"><table class="stack wx"><thead><tr><th>When</th><th>Mile</th><th>Sky</th><th>Temp</th><th>Wind</th><th>Crosswind gust</th><th>Flag</th></tr></thead><tbody>` +
-      rows.map(x => `<tr><td>${etaText(x.p.hrs)}</td><td class="n">${Math.round(x.mi)}</td><td>${wmo(x.w.code)[0]} ${wmo(x.w.code)[1]}</td><td class="n">${Math.round(x.w.temp)}°F</td>
-        <td><span class="arr" style="transform:rotate(${(x.w.dir || 0) + 180}deg)">↑</span> ${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
-        <td class="lv lv${x.level}">${x.notes.length ? esc(x.notes.join(', ')) : 'OK'}</td></tr>`).join('') + '</tbody></table></div>';
+    wxRows = rows; renderNow();
+    const flagged = wxStretches(rows).filter(s => s.level);
+    const span = s => s.n > 1 ? `${etaText(s.a.p.hrs)} to ${etaText(s.b.p.hrs)}` : etaText(s.a.p.hrs);
+    $('wxBody').innerHTML = head + (flagged.length ? '<div class="rows">' + flagged.map(s => `<div class="r"><div class="t">${etaText(s.a.p.hrs)}<small>mile ${Math.round(s.a.mi)}${s.n > 1 ? ' to ' + Math.round(s.b.mi) : ''}</small></div>
+      <div class="m"><b>${esc(s.notes.join(', '))}</b><small>${s.n > 1 ? span(s) + ' · ' : ''}${Math.round(s.tmin)}${s.tmax - s.tmin >= 1 ? ' to ' + Math.round(s.tmax) : ''}°F · gusts to ${Math.round(s.gust)} mph · crosswind to ${Math.round(s.cross)} mph</small></div>
+      <span class="badge ${s.level === 2 ? 'b-bad' : 'b-warn'}">${s.level === 2 ? 'Stop and wait' : 'Caution'}</span></div>`).join('') + '</div>' : '') +
+      `<details><summary>All ${rows.length} forecast points</summary><div class="scroll"><table class="stack wx"><thead><tr><th>When</th><th>Mile</th><th>Sky</th><th>Temp</th><th>Wind</th><th>Crosswind</th><th>Flag</th></tr></thead><tbody>` +
+      rows.map(x => `<tr><td class="nw">${etaText(x.p.hrs)}</td><td class="n">${Math.round(x.mi)}</td><td class="nw">${wmo(x.w.code)[0]} ${wmo(x.w.code)[1]}</td><td class="n">${Math.round(x.w.temp)}°F</td>
+        <td class="nw"><span class="arr" style="transform:rotate(${(x.w.dir || 0) + 180}deg)">↑</span> ${compass(x.w.dir)} ${Math.round(x.w.wind)}, gusts ${Math.round(x.w.gust)}</td><td class="n">${Math.round(x.w.crossGust)} mph</td>
+        <td class="lv lv${x.level}">${x.notes.length ? esc(x.notes.join(', ')) : 'OK'}</td></tr>`).join('') + '</tbody></table></div></details>';
     drawHazards(rows);
     futureWx(pts).catch(e => { $('futNote').textContent = 'Forecast map failed: ' + e.message; });
     await routeAlerts(pts, rows);
@@ -490,7 +543,7 @@ async function routeWeather() {
 // Forecast hazards: color the route between check points, labelled with when you get there.
 function drawHazards(rows) {
   lyr.haz.clearLayers();
-  const col = ['', '#c27a00', '#c0392b'];
+  const col = ['', '#8a5a00', '#b3261e'];
   let lastKey = '';
   rows.forEach((x, n) => {
     const nx = rows[n + 1];
@@ -525,7 +578,7 @@ async function routeAlerts(pts, rows) {
       for (const f of (await r.json()).features || []) if (!seen.has(f.properties.id)) seen.set(f.properties.id, f);
     } catch { /* one failed point should not hide the rest */ }
   }
-  const sevCol = { Extreme: '#7b1fa2', Severe: '#c0392b', Moderate: '#c27a00', Minor: '#c9a400' };
+  const sevCol = { Extreme: '#7b1fa2', Severe: '#b3261e', Moderate: '#8a5a00', Minor: '#c9a400' };
   const now = Date.now();
   const out = [];
   let zoneFetches = 0;
@@ -535,7 +588,7 @@ async function routeAlerts(pts, rows) {
     if (!geoms.length) for (const z of (a.affectedZones || []).slice(0, 6)) { if (zoneFetches++ > 24) break; const g = await zoneGeom(z); if (g) geoms.push(g); }
     const t0 = Date.parse(a.onset || a.effective) || now, t1 = Date.parse(a.ends || a.expires) || now + 864e5;
     const hits = rows.filter(x => { const eta = now + x.p.hrs * 3600e3; return eta >= t0 && eta <= t1 && geoms.some(g => C.inGeom(route.coords[x.p.idx], g)); });
-    const color = sevCol[a.severity] || '#6b7a72';
+    const color = sevCol[a.severity] || '#5f6b76';
     const win = `${new Date(t0).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} to ${new Date(t1).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
     const pop = `<b>${esc(a.event)}</b><br>${esc(a.headline || '')}<br>In effect ${esc(win)}<br>` +
       (hits.length ? `<b>You are inside it about ${etaText(hits[0].p.hrs)}</b>` : 'Not active where you will be when you pass') +
@@ -610,7 +663,7 @@ function drawFuture() {
   });
   // Where you will be at that time.
   const idx = C.indexAtTime(route.time, route.time[fut.si] + h * 3600 / pace());
-  L.circleMarker(ll(route.coords[idx]), { radius: 10, color: '#1e6fd9', weight: 4, fillColor: '#fff', fillOpacity: 1 }).bindTooltip('You, about ' + $('futLbl').textContent, { permanent: true, direction: 'right', className: 'hz' }).addTo(lyr.future);
+  L.circleMarker(ll(route.coords[idx]), { radius: 10, color: '#6d28d9', weight: 4, fillColor: '#fff', fillOpacity: 1 }).bindTooltip('You, about ' + $('futLbl').textContent, { permanent: true, direction: 'right', className: 'hz' }).addTo(lyr.future);
 }
 $('futH').addEventListener('input', drawFuture);
 
@@ -664,30 +717,31 @@ async function routeTraffic() {
     const desc = (p.events || []).map(e => e.description).filter(Boolean).join(', ') || 'Incident';
     const road = (p.roadNumbers || []).join(', ');
     const mag = Math.max(0, Math.min(4, p.magnitudeOfDelay || 0));
-    const col = mag >= 3 ? '#c0392b' : mag === 2 ? '#e67e22' : '#c9a400';
+    const col = mag >= 3 ? '#b3261e' : mag === 2 ? '#e67e22' : '#c9a400';
     const pop = `<b>${esc(desc)}</b><br>${esc(road)} ${esc(p.from || '')}${p.to ? ' to ' + esc(p.to) : ''}<br>${DELAY[mag]}${p.delayInSeconds ? ', about ' + Math.round(p.delayInSeconds / 60) + ' min' : ''}<br>You reach it about ${etaText(hrs)}`;
     if (pts.length > 1) L.polyline(pts.map(ll), { color: col, weight: 8, opacity: .9 }).bindPopup(pop).addTo(lyr.traffic);
     else L.circleMarker(ll(pts[0]), { radius: 7, color: '#fff', weight: 2, fillColor: col, fillOpacity: 1 }).bindPopup(pop).addTo(lyr.traffic);
     out.push({ hrs, desc, road, mag, p });
   }
   out.sort((a, b) => a.hrs - b.hrs);
-  $('traffic').innerHTML = out.length ? out.map(o => `<div class="alert" style="border-color:${o.mag >= 3 ? '#c0392b' : o.mag === 2 ? '#e67e22' : '#c9a400'}"><b>${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${DELAY[o.mag]}${o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
+  trafficOut = out; renderNow();
+  $('traffic').innerHTML = out.length ? out.map(o => `<div class="alert" style="border-color:${o.mag >= 3 ? '#b3261e' : o.mag === 2 ? '#e67e22' : '#c9a400'}"><b>${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${DELAY[o.mag]}${o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
     : '<p class="big ok">No traffic incidents on the next 8 hours of your route.</p>';
 }
 
 // ---------- Stops along the route ----------
 const POI = {
-  rest: { label: 'Rest area', letter: 'R', col: '#2e7d32' },
-  services: { label: 'Service plaza', letter: 'S', col: '#00695c' },
-  truck: { label: 'Truck stop', letter: 'T', col: '#1565c0' },
-  fuel: { label: 'Fuel', letter: 'F', col: '#5c6bc0' },
-  camp: { label: 'Campground / RV park', letter: 'A', col: '#1f8a4c' },
-  dump: { label: 'Dump station', letter: 'D', col: '#6d4c41' },
-  propane: { label: 'Propane', letter: 'P', col: '#ef6c00' },
-  store: { label: 'Convenience store', letter: 'C', col: '#7b1fa2' },
-  food: { label: 'Fast food', letter: 'E', col: '#c62828' },
-  repair: { label: 'Tire / repair', letter: 'W', col: '#455a64' },
-  weigh: { label: 'Weigh station', letter: 'X', col: '#8d6e63' },
+  rest: { label: 'Rest area', letter: 'R', col: 'var(--c-stay)' },
+  services: { label: 'Service plaza', letter: 'S', col: 'var(--c-stay)' },
+  truck: { label: 'Truck stop', letter: 'T', col: 'var(--c-fuel)' },
+  fuel: { label: 'Fuel', letter: 'F', col: 'var(--c-fuel)' },
+  camp: { label: 'Campground / RV park', letter: 'A', col: 'var(--c-stay)' },
+  dump: { label: 'Dump station', letter: 'D', col: 'var(--c-svc)' },
+  propane: { label: 'Propane', letter: 'P', col: 'var(--c-fuel)' },
+  store: { label: 'Convenience store', letter: 'C', col: 'var(--c-food)' },
+  food: { label: 'Fast food', letter: 'E', col: 'var(--c-food)' },
+  repair: { label: 'Tire / repair', letter: 'W', col: 'var(--c-svc)' },
+  weigh: { label: 'Weigh station', letter: 'X', col: 'var(--c-info)' },
 };
 let pois = [];
 let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn3')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: true, store: true, camp: true, dump: true, propane: true, food: true, repair: false, weigh: false };
@@ -874,18 +928,20 @@ function renderPois() {
     `<div class="ctl"><label class="note">Search ${sel('poiScope', poiScope, [['next8', 'next 8 hours'], ['all', 'whole route']])}</label>` +
     ` <label class="note">within ${sel('poiMi', poiMi, [0.5, 1, 2, 5, 10, 15, 25].map(m => [m, m + ' mi']))} of route</label>` +
     ` <label class="note">Sort ${sel('poiSort', poiSort, [['route', 'in route order'], ['near', 'closest to route']])}</label></div>` +
-    (brands.length ? '<div class="ctl"><span class="note">Brand:</span> ' + brands.map(([b, n]) => `<button type="button" class="chip" data-brand="${esc(b)}" aria-pressed="${!!poiBrand[b]}" style="--c:#263238">${esc(b)} <small>${n}</small></button>`).join('') + '</div>' : '') +
-    '<div class="ctl"><span class="note">Must have:</span> ' + Object.entries(NEED).map(([k, v]) => `<button type="button" class="chip" data-need="${k}" aria-pressed="${!!poiNeed[k]}" style="--c:#37474f">${v.label}</button>`).join('') +
+    (brands.length ? '<div class="ctl"><span class="note">Brand:</span> ' + brands.map(([b, n]) => `<button type="button" class="chip" data-brand="${esc(b)}" aria-pressed="${!!poiBrand[b]}" style="--c:var(--ink)">${esc(b)} <small>${n}</small></button>`).join('') + '</div>' : '') +
+    '<div class="ctl"><span class="note">Must have:</span> ' + Object.entries(NEED).map(([k, v]) => `<button type="button" class="chip" data-need="${k}" aria-pressed="${!!poiNeed[k]}" style="--c:var(--ink)">${v.label}</button>`).join('') +
     (needOn.length ? ` <label class="note"><input type="checkbox" id="poiUnknown"${poiUnknown ? ' checked' : ''}> also show stops where it is not listed</label>` : '') + '</div>' +
     (needOn.length ? '<p class="note">✓ means OpenStreetMap lists it. ? means nobody has recorded it either way, which is most stops. Not listed does not mean not available, so call ahead.</p>' : '') +
     (poiGaps ? `<p class="note err">${esc(poiGaps)}</p>` : '');
   const list = pois.filter(p => poiOn[p.kind] && p.off <= poiMi && passNeed(p) && (!brandOn.length || poiBrand[brandOf(p)]));
   if (poiSort === 'near') list.sort((x, y) => x.off - y.off);
-  $('poiList').innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Mile</th><th>Off route</th><th>Stop</th><th>Details</th></tr></thead><tbody>` +
-    list.slice(0, 400).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td><td class="n">${p.off < 0.1 ? 'on route' : p.off.toFixed(1) + ' mi'}</td>
-      <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> ${logoImg(logoFor(p), 'plogo')}<b>${esc(p.name)}</b></td>
-      <td>${needBadges(p)} ${esc(poiExtras(p).join(' · '))}
-        · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? ` · <a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</td></tr>`).join('') + '</tbody></table></div>' + `<p class="note">${list.length > 400 ? 'Showing the first 400 of ' + list.length + '. Narrow the filters to see the rest.' : list.length + ' stops shown.'}</p>`
+  $('poiFiltSum').textContent = `${poiScope === 'all' ? 'whole route' : 'next 8 hours'}, within ${poiMi} mi` + (needOn.length ? ', must have ' + needOn.map(k => NEED[k].label).join(' + ') : '') + (brandOn.length ? ', ' + brandOn.join(' + ') : '');
+  $('poiList').innerHTML = list.length ? '<div class="rows">' + list.slice(0, 400).map(p => { const ex = poiExtras(p).join(' · '), nb = needBadges(p); return `<div class="r" data-n="${pois.indexOf(p)}">
+      <div class="t">${etaText(p.hrs)}<small>mile ${Math.round(p.mi)}</small></div>
+      <div class="m">${logoImg(logoFor(p), 'plogo')}<b>${esc(p.name)}</b>
+        <small><span class="kd" style="--c:${POI[p.kind].col}"></span>${POI[p.kind].label} · ${p.off < 0.1 ? 'on route' : p.off.toFixed(1) + ' mi off'}${ex ? ' · ' + esc(ex) : ''}</small>${nb ? `<small>${nb}</small>` : ''}</div>
+      <div class="m"><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? `<br><a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</div></div>`; }).join('') + '</div>' +
+      `<p class="note">${list.length > 400 ? 'Showing the first 400 of ' + list.length + '. Narrow the filters to see the rest.' : list.length + ' stops shown. Tap a stop to see it on the map.'}</p>`
     : `<p class="note">Nothing matches within ${poiMi} mi of ${scopeText()}. Turn on more types, clear a brand or must-have, or widen the distance.</p>`;
   lyr.poi.clearLayers();
   list.forEach(p => { const lg = logoFor(p); L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi' + (lg ? ' logo' : ''), html: `<span style="background:${POI[p.kind].col};--c:${POI[p.kind].col}">${lg ? logoImg(lg, '') : POI[p.kind].letter}</span>`, iconSize: lg ? [28, 28] : [22, 22], iconAnchor: lg ? [14, 14] : [11, 11] }) })
@@ -910,8 +966,8 @@ $('poiChips').addEventListener('click', e => {
   renderPois();
 });
 $('poiList').addEventListener('click', e => {
-  const tr = e.target.closest('tr[data-n]'); if (!tr || e.target.closest('a')) return;
-  const p = pois[+tr.dataset.n]; if (p) { map.setView([p.lat, p.lon], 14); $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  const tr = e.target.closest('[data-n]'); if (!tr || e.target.closest('a')) return;
+  const p = pois[+tr.dataset.n]; if (p) { map.setView([p.lat, p.lon], 14); goMap(); }
 });
 
 // ---------- Fuel prices (EIA weekly regional averages) ----------
@@ -993,7 +1049,7 @@ $('plan').addEventListener('click', async () => {
     const r = await getRoute(a, toPt);
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now() });
     store.set('route', route);
-    drawRoute(); lastSearchT = null; curBand = null;
+    drawRoute(); lastSearchT = null; curBand = null; tripOpen = false; wxRows = null; trafficOut = null;
     const camps = searchCamps();   // starts its map-server request first so campgrounds are not stuck behind stops
     routeWeather(); renderRoads(); routeTraffic(); routePois(); fuelPrices();
     await camps;
