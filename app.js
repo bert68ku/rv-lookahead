@@ -67,7 +67,14 @@ map.on('zoomend', zcls);
 map.on('baselayerchange', e => { try { localStorage.setItem('rvla.base', e.name); } catch {} });
 const lyr = { poi: L.layerGroup().addTo(map), traffic: L.layerGroup().addTo(map), future: L.layerGroup().addTo(map), alerts: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), bands: L.layerGroup().addTo(map), camps: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map), notice: L.layerGroup().addTo(map) };
 zcls();
-const BANDCOL = ['#f39c12', '#e67e22', '#d35400', '#a04000'];
+// Fixed stacking order, so a redraw of one layer can never cover a more important one.
+// Low to high: warning areas, hour bands, weather stretch, route, NWS on route, HERE restriction, traffic, closed road.
+const PANES = { area: 402, bands: 404, haz: 406, route: 410, nws: 420, notice: 425, traffic: 430, closed: 435 };
+for (const [k, z] of Object.entries(PANES)) map.createPane('p-' + k).style.zIndex = z;
+// One meaning per look. Hour bands are blue and get darker further out; nothing else on the map is blue and wide.
+const BAND = { color: '#0b5cad', op: [.3, .45, .6, .75] };
+const TRAF = { 0: { c: '#5f6b76', w: 4, dash: '2 7', t: 'Unknown delay' }, 1: { c: '#5f6b76', w: 4, t: 'Minor delay' }, 2: { c: '#c2410c', w: 6, t: 'Moderate delay' }, 3: { c: '#7f1d1d', w: 8, t: 'Major delay' } };
+const LVL = ['#5f6b76', '#8a5a00', '#b3261e'];   // weather level: fine, caution, stop and wait
 const FITCOL = { fits: '#18794e', tight: '#8a5a00', unknown: '#5f6b76', short: '#b3261e', no: '#b3261e' };
 const ll = c => [c[1], c[0]];
 
@@ -75,13 +82,14 @@ function drawRoute() {
   drawNotices();
   lyr.route.clearLayers();
   if (!route) return;
-  const line = L.polyline(route.coords.map(ll), { color: '#6d28d9', weight: 5, opacity: .85 }).addTo(lyr.route);
-  L.circleMarker(ll(route.coords[route.coords.length - 1]), { radius: 8, color: '#fff', weight: 3, fillColor: '#18794e', fillOpacity: 1 }).bindTooltip('Destination').addTo(lyr.route);
+  const line = L.polyline(route.coords.map(ll), { color: '#6d28d9', weight: 5, opacity: .95, pane: 'p-route' }).addTo(lyr.route);
+  L.polyline(route.coords.map(ll), { color: '#ffffff', weight: 8, opacity: .9, pane: 'p-haz', interactive: false }).addTo(lyr.route);
+  L.marker(ll(route.coords[route.coords.length - 1]), { icon: L.divIcon({ className: 'dest', html: '🏁', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 800 }).bindTooltip('Destination').addTo(lyr.route);
   map.fitBounds(line.getBounds(), { padding: [20, 20] });
 }
 function drawMe() {
   lyr.me.clearLayers();
-  if (here) L.circleMarker(ll(here), { radius: 9, color: '#fff', weight: 3, fillColor: '#6d28d9', fillOpacity: 1 }).bindTooltip('You').addTo(lyr.me);
+  if (here) L.circleMarker(ll(here), { radius: 9, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1 }).bindTooltip('You are here').addTo(lyr.me);
 }
 
 // ---------- Position along route ----------
@@ -99,7 +107,7 @@ function drawBands(si) {
   C.makeBands(hoursList()).forEach((b, k) => {
     const a = C.indexAtTime(route.time, t0 + b.lo * 3600 / pace());
     const z = C.indexAtTime(route.time, t0 + b.hi * 3600 / pace());
-    if (z > a) L.polyline(route.coords.slice(a, z + 1).map(ll), { color: BANDCOL[k], weight: 9, opacity: .75 }).bindTooltip(b.h + ' h ahead').addTo(lyr.bands);
+    if (z > a) L.polyline(route.coords.slice(a, z + 1).map(ll), { color: BAND.color, weight: 13, opacity: BAND.op[Math.min(k, 3)], lineCap: 'butt', pane: 'p-bands' }).bindTooltip(b.h + ' h ahead').addTo(lyr.bands);
   });
 }
 
@@ -147,7 +155,7 @@ function drawNotices() {
   for (const n of noticeList()) {
     if (!n.at) continue;
     const col = isCrit(n) ? '#b3261e' : '#8a5a00';
-    if (n.path && n.path.length > 1) L.polyline(n.path.map(c => [c[1], c[0]]), { color: col, weight: 9, opacity: .55 }).addTo(lyr.notice);
+    if (n.path && n.path.length > 1) L.polyline(n.path.map(c => [c[1], c[0]]), { color: col, weight: 9, opacity: 1, dashArray: '1 13', lineCap: 'round', pane: 'p-notice' }).addTo(lyr.notice);
     if (route && n.mi == null) { const k = C.nearestIndex(route.coords, n.at, 0, route.coords.length - 1).index; n.mi = route.dist[k] / C.MI; }
     L.marker([n.at[1], n.at[0]], { icon: L.divIcon({ className: 'nt' + (isCrit(n) ? '' : ' cau'), html: '⚠', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 1000 })
       .bindPopup(`<b>${esc(noticeText(n))}</b><br>Source: HERE notice ${esc(n.code || '')}${n.mi != null ? '<br>About mile ' + Math.round(n.mi) + ' of the route' : ''}`).addTo(lyr.notice);
@@ -167,7 +175,7 @@ function showView(v) {
   document.querySelectorAll('#secnav button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
   if (v === 'map') setTimeout(() => map.invalidateSize(), 50);
 }
-function goMap() { if (isPhone()) { showView('map'); window.scrollTo({ top: 0 }); } else goMap(); }
+function goMap() { if (isPhone()) { showView('map'); window.scrollTo({ top: 0 }); } else $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
 $('secnav').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) showView(b.dataset.v); });
 let wxRows = null, trafficOut = null, tripOpen = false;
 // Merge neighbouring forecast points that carry the same flag into one stretch.
@@ -183,15 +191,15 @@ function wxStretches(rows) {
 function renderNow() {
   if (!route) { $('now').hidden = true; return; }
   const it = [];
-  if (!/^HERE/.test(route.source || '')) it.push({ l: 1, hrs: -1, text: 'Clearances unknown: routed by the backup router', v: 'roads' });
-  else { const c = noticeList().filter(isCrit).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} the route could not avoid`, v: 'roads' }); }
-  for (const s of wxStretches(wxRows || [])) if (s.level) it.push({ l: s.level, hrs: s.a.p.hrs, text: `${etaText(s.a.p.hrs)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather' });
-  for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads' });
+  if (!/^HERE/.test(route.source || '')) it.push({ l: 1, hrs: -1, text: 'Clearances unknown: routed by the backup router', v: 'roads', tag: 'Unknown' });
+  else { const c = noticeList().filter(isCrit).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} the route could not avoid`, v: 'roads', tag: 'Could not avoid' }); }
+  for (const s of wxStretches(wxRows || [])) if (s.level) it.push({ l: s.level, hrs: s.a.p.hrs, text: `${etaText(s.a.p.hrs)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather', tag: s.level === 2 ? 'Stop and wait' : 'Caution' });
+  for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads', tag: o.closed ? 'Road closed' : o.mag >= 3 ? 'Major delay' : 'Moderate delay' });
   it.sort((x, y) => y.l - x.l || x.hrs - y.hrs);
   const wait = [wxRows ? '' : 'weather', trafficOut ? '' : (helperOn() && P.helper.caps.tomtom ? 'traffic' : '')].filter(Boolean);
   $('now').hidden = false;
   $('now').innerHTML = '<h2>What\'s ahead</h2>' + (it.length
-    ? it.slice(0, 3).map(x => `<button type="button" class="h l${x.l}" data-v="${x.v}"><span>${esc(x.text)}</span><i>${x.l === 2 ? 'Stop and check' : 'Caution'} ›</i></button>`).join('') + (it.length > 3 ? `<p class="note">Plus ${it.length - 3} more flagged. See Weather and Route.</p>` : '')
+    ? it.slice(0, 3).map(x => `<button type="button" class="h l${x.l}" data-v="${x.v}"><span>${esc(x.text)}</span><i>${x.tag} ›</i></button>`).join('') + (it.length > 3 ? `<p class="note">Plus ${it.length - 3} more flagged. See Weather and Route.</p>` : '')
     : `<button type="button" class="h l0" data-v="weather"><span>Nothing flagged in weather, traffic or route restrictions.</span><i>Not a guarantee ›</i></button>`) +
     (wait.length ? `<p class="note">Still loading: ${wait.join(', ')}.</p>` : '');
 }
@@ -501,8 +509,8 @@ function windSvg(dir, gust, color, size = 34) {
     `<path d="M${r - 5} ${r - len + 6} L${r} ${r - len - 1} L${r + 5} ${r - len + 6} Z" fill="#263238"/></g></svg>`;
 }
 function wxIcon(x, color) {
-  const html = `<div class="wxi">${windSvg(x.w.dir, x.w.gust, color)}<div class="wxt"><span>${wmo(x.w.code)[0]}</span> <b>${Math.round(x.w.temp)}°</b><br><small>G${Math.round(x.w.gust)}</small></div></div>`;
-  return L.divIcon({ className: 'wxm', html, iconSize: [92, 36], iconAnchor: [17, 18] });
+  const html = `<div class="wxi">${windSvg(x.w.dir, x.w.gust, color)}<div class="wxt"><span>${wmo(x.w.code)[0]}</span> <b>${Math.round(x.w.temp)}°</b><br><small style="color:${LVL[x.level] || LVL[0]}">G${Math.round(x.w.gust)}</small></div></div>`;
+  return L.divIcon({ className: 'wxm l' + (x.level || 0), html, iconSize: [92, 36], iconAnchor: [17, 18] });
 }
 
 async function routeWeather() {
@@ -528,8 +536,7 @@ async function routeWeather() {
       return Object.assign({ p, w, mi: (route.dist[p.idx] - route.dist[si]) / C.MI }, C.rateWeather(w));
     }).filter(Boolean);
     lyr.wx.clearLayers();
-    const col = ['#18794e', '#8a5a00', '#b3261e'];
-    rows.forEach(x => L.marker(ll(route.coords[x.p.idx]), { icon: wxIcon(x, col[x.level]), zIndexOffset: 500 })
+    rows.forEach(x => L.marker(ll(route.coords[x.p.idx]), { icon: wxIcon(x, LVL[x.level]), zIndexOffset: 500 })
       .bindTooltip(`${wmo(x.w.code)[1]} · ` + `${etaText(x.p.hrs)}: ${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph` + (x.notes.length ? ' · ' + x.notes.join(', ') : '')).addTo(lyr.wx));
     const worst = rows.reduce((a, b) => b.level > a.level ? b : a, rows[0] || { level: 0, notes: [] });
     const head = worst.level === 2 ? `<p class="big bad">Stop-and-wait weather around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>`
@@ -561,7 +568,7 @@ function drawHazards(rows) {
     if (!x.level || !nx) { lastKey = ''; return; }
     const seg = route.coords.slice(x.p.idx, nx.p.idx + 1).map(ll);
     const key = x.level + x.notes.join();
-    const line = L.polyline(seg, { color: col[x.level], weight: 12, opacity: .55, lineCap: 'butt' })
+    const line = L.polyline(seg, { color: col[x.level], weight: 16, opacity: x.level === 2 ? .8 : .5, lineCap: 'butt', dashArray: x.level === 2 ? '5 5' : null, pane: 'p-haz' })
       .bindPopup(`<b>${esc(x.notes.join(', '))}</b><br>You arrive about ${etaText(x.p.hrs)}<br>${Math.round(x.w.temp)}°F, gusts ${Math.round(x.w.gust)} mph, crosswind ${Math.round(x.w.crossGust)} mph`).addTo(lyr.haz);
     if (key !== lastKey) line.bindTooltip(`${etaText(x.p.hrs)} · ${esc(x.notes[0])}`, { permanent: true, direction: 'top', className: 'hz' });
     lastKey = key;
@@ -589,7 +596,8 @@ async function routeAlerts(pts, rows) {
       for (const f of (await r.json()).features || []) if (!seen.has(f.properties.id)) seen.set(f.properties.id, f);
     } catch { /* one failed point should not hide the rest */ }
   }
-  const sevCol = { Extreme: '#7b1fa2', Severe: '#b3261e', Moderate: '#8a5a00', Minor: '#c9a400' };
+  const sevCol = { Extreme: '#b3261e', Severe: '#b3261e', Moderate: '#8a5a00', Minor: '#c9a400' };
+  const NWS = '#1f2937';   // NWS areas always have a dark dashed edge; only the fill shows severity
   const now = Date.now();
   const out = [];
   let zoneFetches = 0;
@@ -604,11 +612,11 @@ async function routeAlerts(pts, rows) {
     const pop = `<b>${esc(a.event)}</b><br>${esc(a.headline || '')}<br>In effect ${esc(win)}<br>` +
       (hits.length ? `<b>You are inside it about ${etaText(hits[0].p.hrs)}</b>` : 'Not active where you will be when you pass') +
       (a.instruction ? `<br><span style="font-size:12px">${esc(a.instruction.slice(0, 300))}</span>` : '');
-    geoms.forEach(g => L.geoJSON(g, { style: { color, weight: 2, fillColor: color, fillOpacity: .15 } }).bindPopup(pop).addTo(lyr.alerts));
+    geoms.forEach(g => L.geoJSON(g, { pane: 'p-area', style: { color: NWS, weight: 2, dashArray: '10 8', fillColor: color, fillOpacity: a.severity === 'Extreme' ? .3 : .15 } }).bindPopup(pop).addTo(lyr.alerts));
     if (hits.length) {
       const i0 = hits[0].p.idx, i1 = hits[hits.length - 1].p.idx;
       const seg = route.coords.slice(Math.max(0, i0 - 20), Math.min(route.coords.length, i1 + 21)).map(ll);
-      L.polyline(seg, { color, weight: 6, dashArray: '10 8', opacity: 1 }).bindPopup(pop)
+      L.polyline(seg, { color: NWS, weight: 5, dashArray: '10 8', opacity: 1, pane: 'p-nws' }).bindPopup(pop)
         .bindTooltip(`${etaText(hits[0].p.hrs)} · ${esc(a.event)}`, { permanent: true, direction: 'bottom', className: 'hz' }).addTo(lyr.alerts);
     }
     out.push({ a, hits, win, color, hasArea: geoms.length > 0 });
@@ -668,9 +676,9 @@ function drawFuture() {
     const hr = fut.data[n] && fut.data[n].hourly; if (!hr) return;
     let k = 0; while (k < hr.time.length - 1 && hr.time[k + 1] <= t) k++;
     const rain = (hr.precipitation[k] || 0) / 25.4, snow = (hr.snowfall[k] || 0) / 2.54, g = hr.wind_gusts_10m[k] || 0;
-    if (rain >= 0.01 || snow > 0) L.circle(ll(c), { radius: 14000 + Math.min(rain, 0.5) * 50000, stroke: false, fillColor: snow > 0 ? '#8e44ad' : '#2e86de', fillOpacity: Math.min(0.75, 0.25 + rain * 2 + snow) })
+    if (rain >= 0.01 || snow > 0) L.circle(ll(c), { radius: 14000 + Math.min(rain, 0.5) * 50000, stroke: snow > 0, color: '#0e7490', weight: 2, dashArray: '3 4', pane: 'p-area', fillColor: snow > 0 ? '#67d3e0' : '#2e86de', fillOpacity: Math.min(0.75, 0.25 + rain * 2 + snow) })
       .bindTooltip(snow > 0 ? `Snow ${snow.toFixed(1)} in/h` : `Rain ${rain.toFixed(2)} in/h`).addTo(lyr.future);
-    if (g >= 30) L.marker(ll(c), { icon: L.divIcon({ className: 'gust', html: '💨 ' + Math.round(g), iconSize: [44, 22] }) }).bindTooltip(`Gusts ${Math.round(g)} mph`).addTo(lyr.future);
+    if (g >= 30) L.marker(ll(c), { icon: L.divIcon({ className: 'gust g' + (g >= 50 ? 2 : g >= 40 ? 1 : 0), html: '💨 ' + Math.round(g), iconSize: [44, 22] }) }).bindTooltip(`Gusts ${Math.round(g)} mph`).addTo(lyr.future);
   });
   // Where you will be at that time.
   const idx = C.indexAtTime(route.time, route.time[fut.si] + h * 3600 / pace());
@@ -699,7 +707,6 @@ $('trafficBtn').addEventListener('click', () => {
   b.textContent = 'Hide traffic'; b.setAttribute('aria-pressed', 'true');
 });
 
-const DELAY = ['Unknown delay', 'Minor delay', 'Moderate delay', 'Major delay', 'Road closed'];
 async function routeTraffic() {
   lyr.traffic.clearLayers();
   if (!route) return;
@@ -730,23 +737,24 @@ async function routeTraffic() {
     const mag = Math.max(0, Math.min(4, p.magnitudeOfDelay || 0));
     // Closed road (TomTom iconCategory 8, or the wording says closed) is drawn differently from slow traffic.
     const closed = p.iconCategory === 8 || (p.events || []).some(e => e.iconCategory === 8) || (/\bclosed\b|closure/i.test(desc) && !/lane/i.test(desc));
-    const col = closed ? '#111111' : mag === 3 ? '#b3261e' : mag === 2 ? '#e67e22' : '#c9a400';
-    const pop = `<b>${esc(desc)}</b><br>${esc(road)} ${esc(p.from || '')}${p.to ? ' to ' + esc(p.to) : ''}<br>${DELAY[mag]}${p.delayInSeconds ? ', about ' + Math.round(p.delayInSeconds / 60) + ' min' : ''}<br>You reach it about ${etaText(hrs)}`;
+    const m = mag === 4 ? 0 : mag, tr = TRAF[m];   // TomTom 4 means undefined, same as unknown
+    const pop = `<b>${esc(desc)}</b><br>${esc(road)} ${esc(p.from || '')}${p.to ? ' to ' + esc(p.to) : ''}<br>${closed ? 'Road closed' : tr.t}${!closed && p.delayInSeconds ? ', about ' + Math.round(p.delayInSeconds / 60) + ' min' : ''}<br>You reach it about ${etaText(hrs)}`;
     if (closed) {
-      if (pts.length > 1) { L.polyline(pts.map(ll), { color: '#111111', weight: 9, opacity: .95 }).bindPopup(pop).addTo(lyr.traffic); L.polyline(pts.map(ll), { color: '#ffffff', weight: 3, opacity: 1, dashArray: '6 8' }).addTo(lyr.traffic); }
+      if (pts.length > 1) { L.polyline(pts.map(ll), { color: '#111111', weight: 9, opacity: 1, pane: 'p-closed' }).bindPopup(pop).addTo(lyr.traffic); L.polyline(pts.map(ll), { color: '#ffffff', weight: 3, opacity: 1, dashArray: '6 8', pane: 'p-closed', interactive: false }).addTo(lyr.traffic); }
       L.marker(ll(pts[0]), { icon: L.divIcon({ className: 'closed', html: '⛔', iconSize: [26, 26], iconAnchor: [13, 13] }), zIndexOffset: 900 }).bindPopup(pop).addTo(lyr.traffic);
-    } else if (pts.length > 1) L.polyline(pts.map(ll), { color: col, weight: 8, opacity: .9 }).bindPopup(pop).addTo(lyr.traffic);
-    else L.circleMarker(ll(pts[0]), { radius: 7, color: '#fff', weight: 2, fillColor: col, fillOpacity: 1 }).bindPopup(pop).addTo(lyr.traffic);
-    out.push({ hrs, desc, road, mag: closed ? 4 : mag === 4 ? 0 : mag, closed, p });
+    } else if (pts.length > 1) { L.polyline(pts.map(ll), { color: '#ffffff', weight: tr.w + 4, opacity: 1, pane: 'p-traffic', interactive: false }).addTo(lyr.traffic); L.polyline(pts.map(ll), { color: tr.c, weight: tr.w, opacity: 1, dashArray: tr.dash || null, pane: 'p-traffic' }).bindPopup(pop).addTo(lyr.traffic); }
+    else L.circleMarker(ll(pts[0]), { radius: 4 + tr.w / 2, color: '#fff', weight: 2, fillColor: tr.c, fillOpacity: 1, pane: 'p-traffic' }).bindPopup(pop).addTo(lyr.traffic);
+    out.push({ hrs, desc, road, mag: closed ? 4 : m, closed, p });
   }
   out.sort((a, b) => a.hrs - b.hrs);
   trafficOut = out; renderNow();
-  const legend = '<p class="note tleg"><span><i style="background:#111;outline:2px dashed #fff;outline-offset:-4px"></i>Road closed</span><span><i style="background:#b3261e"></i>Major delay</span><span><i style="background:#e67e22"></i>Moderate</span><span><i style="background:#c9a400"></i>Minor</span></p>';
-  $('traffic').innerHTML = out.length ? legend + out.map(o => `<div class="alert${o.closed ? ' closedrow' : ''}" style="border-color:${o.closed ? 'var(--ink)' : o.mag >= 3 ? '#b3261e' : o.mag === 2 ? '#e67e22' : '#c9a400'}"><b>${o.closed ? '⛔ ROAD CLOSED · ' : ''}${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${o.closed ? 'Closed' : DELAY[o.mag]}${!o.closed && o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
+  const legend = '<p class="note tleg"><span><i style="background:#111;outline:2px dashed #fff;outline-offset:-4px"></i>Road closed</span><span><i style="background:#7f1d1d;height:8px"></i>Major delay</span><span><i style="background:#c2410c;height:6px"></i>Moderate</span><span><i style="background:#5f6b76;height:4px"></i>Minor</span><span><i class="dot"></i>Unknown delay</span></p>';
+  $('traffic').innerHTML = out.length ? legend + out.map(o => `<div class="alert${o.closed ? ' closedrow' : ''}" style="border-color:${o.closed ? 'var(--ink)' : TRAF[o.mag].c}"><b>${o.closed ? '⛔ ROAD CLOSED · ' : ''}${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${o.closed ? 'Closed' : TRAF[o.mag].t}${!o.closed && o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
     : '<p class="big ok">No traffic incidents on the next 8 hours of your route.</p>';
 }
 
 // ---------- Stops along the route ----------
+const PINHEX = { 'var(--c-fuel)': '#0b5cad', 'var(--c-stay)': '#00707a', 'var(--c-food)': '#9a4b00', 'var(--c-svc)': '#6b4fa0', 'var(--c-info)': '#55616d' };   // map pins sit on a light map in both themes
 const POI = {
   rest: { label: 'Rest area', letter: 'R', col: 'var(--c-stay)' },
   services: { label: 'Service plaza', letter: 'S', col: 'var(--c-stay)' },
@@ -760,6 +768,30 @@ const POI = {
   repair: { label: 'Tire / repair', letter: 'W', col: 'var(--c-svc)' },
   weigh: { label: 'Weigh station', letter: 'X', col: 'var(--c-info)' },
 };
+// Map key: every line style and pin on the map, in one place.
+{
+  const key = L.control({ position: 'bottomleft' });
+  key.onAdd = () => {
+    const d = L.DomUtil.create('details', 'mapkey');
+    const ln = (css, t) => `<li><i class="k" style="${css}"></i>${t}</li>`;
+    d.innerHTML = '<summary>Map key</summary><ul>' +
+      ln('background:#6d28d9;height:5px', 'Your route') +
+      ln('background:#0b5cad;opacity:.55;height:11px', 'Hours ahead (darker is later)') +
+      ln('background:#8a5a00;opacity:.5;height:12px', 'Weather: caution') +
+      ln('background:repeating-linear-gradient(90deg,#b3261e 0 5px,transparent 5px 10px);height:12px', 'Weather: stop and wait') +
+      ln('background:repeating-linear-gradient(90deg,#1f2937 0 8px,transparent 8px 14px);height:4px', 'NWS alert (fill shows severity)') +
+      ln('background:radial-gradient(circle,#b3261e 3px,transparent 3.5px) 0 0/10px 100%;height:9px', 'Truck restriction (HERE)') +
+      ln('background:#7f1d1d;height:8px', 'Traffic: major delay') +
+      ln('background:#c2410c;height:6px', 'Traffic: moderate') +
+      ln('background:#5f6b76;height:4px', 'Traffic: minor (dotted: unknown)') +
+      ln('background:repeating-linear-gradient(90deg,#fff 0 5px,#111 5px 11px);height:8px;outline:2px solid #111', 'Road closed') +
+      '</ul><ul class="pk"><li><b class="kp" style="background:#18794e;border-radius:50%">1</b>Campground: green fits, amber tight, red too short, grey unknown</li>' +
+      Object.values(POI).map(p => `<li><b class="kp" style="background:${PINHEX[p.col]}">${p.letter}</b>${p.label}</li>`).join('') + '</ul>';
+    L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d);
+    return d;
+  };
+  key.addTo(map);
+}
 let pois = [];
 let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn3')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: true, store: true, camp: true, dump: true, propane: true, food: true, repair: false, weigh: false };
 
@@ -961,7 +993,7 @@ function renderPois() {
       `<p class="note">${list.length > 400 ? 'Showing the first 400 of ' + list.length + '. Narrow the filters to see the rest.' : list.length + ' stops shown. Tap a stop to see it on the map.'}</p>`
     : `<p class="note">Nothing matches within ${poiMi} mi of ${scopeText()}. Turn on more types, clear a brand or must-have, or widen the distance.</p>`;
   lyr.poi.clearLayers();
-  list.forEach(p => { const lg = logoFor(p); L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi' + (lg ? ' logo' : ''), html: `<span style="background:${POI[p.kind].col};--c:${POI[p.kind].col}">${lg ? logoImg(lg, '') : POI[p.kind].letter}</span>`, iconSize: lg ? [28, 28] : [22, 22], iconAnchor: lg ? [14, 14] : [11, 11] }) })
+  list.forEach(p => { const lg = logoFor(p); L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi' + (lg ? ' logo' : ''), html: `<span style="background:${PINHEX[POI[p.kind].col]};--c:${PINHEX[POI[p.kind].col]}">${lg ? logoImg(lg, '') : POI[p.kind].letter}</span>`, iconSize: lg ? [28, 28] : [22, 22], iconAnchor: lg ? [14, 14] : [11, 11] }) })
     .bindPopup(`${logoImg(lg, 'plogo')}<b>${esc(p.name)}</b><br>${POI[p.kind].label} · ${esc(poiExtras(p).join(', '))}<br>About ${etaText(p.hrs)}, mile ${Math.round(p.mi)}`).addTo(lyr.poi); });
 }
 $('poiNeed').addEventListener('click', e => {
@@ -1160,8 +1192,8 @@ else if (!S.key) status('Start in Settings: paste your free OpenRouteService key
         const days = Math.max(1, Math.ceil(hrs / T.maxHrs));
         const arrive = add(day, days - 1), leave = add(arrive, T.stops[i].nights);
         legs.push({ i, from, fromLabel, to: T.stops[i], r, hrs, mi, days, depart: day, arrive, leave, nights: T.stops[i].nights });
-        L.polyline(r.coords.map(c => [c[1], c[0]]), { color: ['#1565c0', '#6a1b9a', '#00838f', '#ef6c00', '#2e7d32'][i % 5], weight: 5, opacity: .8 }).addTo(tl);
-        L.marker([T.stops[i].pt[1], T.stops[i].pt[0]], { icon: L.divIcon({ className: 'pin', html: `<span style="background:#263238">${LET[i]}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
+        L.polyline(r.coords.map(c => [c[1], c[0]]), { color: '#0b5cad', weight: 5, opacity: .9, dashArray: i % 2 ? '14 9' : null }).addTo(tl);
+        L.marker([T.stops[i].pt[1], T.stops[i].pt[0]], { icon: L.divIcon({ className: 'pin sq', html: `<span style="background:#263238">${LET[i]}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
           .bindPopup(`<b>${LET[i]}. ${esc(T.stops[i].label)}</b><br>${fmtD(arrive)} to ${fmtD(leave)}, ${T.stops[i].nights} nights`).addTo(tl);
         from = T.stops[i].pt; fromLabel = T.stops[i].label; day = leave;
       }
