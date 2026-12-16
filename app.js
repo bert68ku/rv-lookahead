@@ -186,7 +186,7 @@ function renderNow() {
   if (!/^HERE/.test(route.source || '')) it.push({ l: 1, hrs: -1, text: 'Clearances unknown: routed by the backup router', v: 'roads' });
   else { const c = noticeList().filter(isCrit).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} the route could not avoid`, v: 'roads' }); }
   for (const s of wxStretches(wxRows || [])) if (s.level) it.push({ l: s.level, hrs: s.a.p.hrs, text: `${etaText(s.a.p.hrs)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather' });
-  for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.road || 'On route'}, ${o.desc}`, v: 'roads' });
+  for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads' });
   it.sort((x, y) => y.l - x.l || x.hrs - y.hrs);
   const wait = [wxRows ? '' : 'weather', trafficOut ? '' : (helperOn() && P.helper.caps.tomtom ? 'traffic' : '')].filter(Boolean);
   $('now').hidden = false;
@@ -728,15 +728,21 @@ async function routeTraffic() {
     const desc = (p.events || []).map(e => e.description).filter(Boolean).join(', ') || 'Incident';
     const road = (p.roadNumbers || []).join(', ');
     const mag = Math.max(0, Math.min(4, p.magnitudeOfDelay || 0));
-    const col = mag >= 3 ? '#b3261e' : mag === 2 ? '#e67e22' : '#c9a400';
+    // Closed road (TomTom iconCategory 8, or the wording says closed) is drawn differently from slow traffic.
+    const closed = p.iconCategory === 8 || (p.events || []).some(e => e.iconCategory === 8) || (/\bclosed\b|closure/i.test(desc) && !/lane/i.test(desc));
+    const col = closed ? '#111111' : mag === 3 ? '#b3261e' : mag === 2 ? '#e67e22' : '#c9a400';
     const pop = `<b>${esc(desc)}</b><br>${esc(road)} ${esc(p.from || '')}${p.to ? ' to ' + esc(p.to) : ''}<br>${DELAY[mag]}${p.delayInSeconds ? ', about ' + Math.round(p.delayInSeconds / 60) + ' min' : ''}<br>You reach it about ${etaText(hrs)}`;
-    if (pts.length > 1) L.polyline(pts.map(ll), { color: col, weight: 8, opacity: .9 }).bindPopup(pop).addTo(lyr.traffic);
+    if (closed) {
+      if (pts.length > 1) { L.polyline(pts.map(ll), { color: '#111111', weight: 9, opacity: .95 }).bindPopup(pop).addTo(lyr.traffic); L.polyline(pts.map(ll), { color: '#ffffff', weight: 3, opacity: 1, dashArray: '6 8' }).addTo(lyr.traffic); }
+      L.marker(ll(pts[0]), { icon: L.divIcon({ className: 'closed', html: '⛔', iconSize: [26, 26], iconAnchor: [13, 13] }), zIndexOffset: 900 }).bindPopup(pop).addTo(lyr.traffic);
+    } else if (pts.length > 1) L.polyline(pts.map(ll), { color: col, weight: 8, opacity: .9 }).bindPopup(pop).addTo(lyr.traffic);
     else L.circleMarker(ll(pts[0]), { radius: 7, color: '#fff', weight: 2, fillColor: col, fillOpacity: 1 }).bindPopup(pop).addTo(lyr.traffic);
-    out.push({ hrs, desc, road, mag, p });
+    out.push({ hrs, desc, road, mag: closed ? 4 : mag === 4 ? 0 : mag, closed, p });
   }
   out.sort((a, b) => a.hrs - b.hrs);
   trafficOut = out; renderNow();
-  $('traffic').innerHTML = out.length ? out.map(o => `<div class="alert" style="border-color:${o.mag >= 3 ? '#b3261e' : o.mag === 2 ? '#e67e22' : '#c9a400'}"><b>${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${DELAY[o.mag]}${o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
+  const legend = '<p class="note tleg"><span><i style="background:#111;outline:2px dashed #fff;outline-offset:-4px"></i>Road closed</span><span><i style="background:#b3261e"></i>Major delay</span><span><i style="background:#e67e22"></i>Moderate</span><span><i style="background:#c9a400"></i>Minor</span></p>';
+  $('traffic').innerHTML = out.length ? legend + out.map(o => `<div class="alert${o.closed ? ' closedrow' : ''}" style="border-color:${o.closed ? 'var(--ink)' : o.mag >= 3 ? '#b3261e' : o.mag === 2 ? '#e67e22' : '#c9a400'}"><b>${o.closed ? '⛔ ROAD CLOSED · ' : ''}${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${o.closed ? 'Closed' : DELAY[o.mag]}${!o.closed && o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
     : '<p class="big ok">No traffic incidents on the next 8 hours of your route.</p>';
 }
 
