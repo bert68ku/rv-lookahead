@@ -88,12 +88,14 @@ pre,.scroll{overflow-x:auto}
 .zfar .wxt{display:none}.zfar .wxi svg{width:26px;height:26px}
 .tStops{list-style:none;padding:0;margin:8px 0}.tStops li{margin-bottom:8px}.tRow{display:grid;grid-template-columns:24px 1fr 4.2em auto 40px;gap:6px;align-items:center}.tRow input{width:100%;min-width:0}.tRow .tDel{padding:6px}.tl{flex:none}.tl{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:#263238;color:#fff;font-weight:800;font-size:13px}
 .leg{border-top:1px solid #e0e0e0;padding-top:8px;margin-top:8px}.leg h3{margin:0 0 4px;display:flex;gap:6px;align-items:center}.tCamps{margin:4px 0;padding-left:18px}
-.nt{background:#ffd600;border:2px solid #b71c1c;border-radius:50%;display:flex!important;align-items:center;justify-content:center;font-size:16px;box-shadow:0 1px 4px #0008}
+.nt.cau{background:#ffe082;border-color:#c27a00}.nt{background:#ffd600;border:2px solid #b71c1c;border-radius:50%;display:flex!important;align-items:center;justify-content:center;font-size:16px;box-shadow:0 1px 4px #0008}
+.ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}.ctl select{padding:4px 6px;width:auto;display:inline-block}.ctl label{display:inline-flex;gap:4px;align-items:center;white-space:nowrap;width:auto}.ctl input[type=checkbox]{width:auto}.yes{color:var(--ok);font-weight:700}.unk{color:var(--warn);font-weight:600}
+#sum .nb b{font-size:16px;white-space:normal;display:inline}#sum .nb ul{margin:6px 0;padding-left:18px}#sum .nb li{margin-bottom:6px}#sum .nb.ok{color:var(--ok)}#sum .nb.warn{color:var(--warn)}
 </style>
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v25</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v26</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -149,9 +151,9 @@ pre,.scroll{overflow-x:auto}
     <h2 style="margin:0 0 6px;font-size:20px">Stops along your route</h2>
     <details class="fuelbox"><summary><b>Fuel prices</b></summary><div id="fuel"><p class="note">Plan a route to load.</p></div></details>
     <div class="chips" id="poiChips"></div>
-    <div class="chips" id="poiNeed" style="margin-top:6px"></div>
+    <div id="poiNeed"></div>
     <p class="note">Source: <span id="poiSrc">OpenStreetMap</span></p><div id="poiList"></div>
-    <p class="note">From OpenStreetMap, within about a mile of the highway (food and fuel within about half a mile), for the next 8 hours. Truck stop means mapped for big rigs or a truck-stop brand. Check signs for clearance and lane space before you pull in.</p>
+    <p class="note">From OpenStreetMap (plus TomTom when your helper has the key), within the distance and stretch of route you pick above. Missing from this list does not mean it isn't there. Truck stop means mapped for big rigs or a truck-stop brand. Check signs for clearance and lane space before you pull in.</p>
   </section>
 
   <section class="card" id="wxCard" hidden>
@@ -219,8 +221,8 @@ pre,.scroll{overflow-x:auto}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=25"></script>
-<script src="providers.js?v=25"></script>
-<script src="app.js?v=25"></script>
+<script src="core.js?v=26"></script>
+<script src="providers.js?v=26"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>

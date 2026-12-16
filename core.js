@@ -297,7 +297,7 @@
   function poiQuery(boxes) {
     const parts = boxes.map(b => {
       const bb = `(${b.min_latitude.toFixed(4)},${b.min_longitude.toFixed(4)},${b.max_latitude.toFixed(4)},${b.max_longitude.toFixed(4)})`;
-      return `nwr["highway"~"^(rest_area|services)$"]${bb};nwr["amenity"~"^(fuel|fast_food|sanitary_dump_station)$"]${bb};nwr["shop"~"^(gas|convenience)$"]${bb};`;
+      return `nwr["highway"~"^(rest_area|services)$"]${bb};nwr["amenity"~"^(fuel|fast_food|sanitary_dump_station)$"]${bb};nwr["shop"~"^(gas|convenience)$"]${bb};nwr["tourism"~"^(camp_site|caravan_site)$"]${bb};`;
     });
     return `[out:json][timeout:90];(${parts.join('')});out center tags;`;
   }
@@ -313,6 +313,7 @@
     }
     if (t.shop === 'gas') return 'propane';
     if (t.shop === 'convenience') return 'store';
+    if (t.tourism === 'caravan_site' || (t.tourism === 'camp_site' && t.caravans !== 'no' && t.backcountry !== 'yes')) return 'camp';
     if (t.amenity === 'fast_food') return 'food';
     return null;
   }

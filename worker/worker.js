@@ -217,14 +217,17 @@ async function hereRoute(b, env) {
   if (R.weight) { sp.set('vehicle[grossWeight]', Math.round(R.weight * 1000)); sp.set('vehicle[currentWeight]', Math.round(R.weight * 1000)); }
   sp.set('vehicle[trailerCount]', '1');
   sp.set('apiKey', env.HERE_KEY);
+  // Avoid dirt roads (avoid[features]=dirtRoad, HERE truck routing docs). If HERE still uses one it sends violatedAvoidDirtRoad.
   // Fall back step by step if HERE rejects an option (400), simplest last.
   const hz = R.hazmat ? ['flammable,gas', 'flammable'] : [null];
   const tries = [];
-  for (const h of hz) for (const s of ['notices,names,routeNumbers', 'notices']) tries.push([h, s]);
-  let r, j;
-  for (const [h, sv] of tries) {
+  for (const dirt of [true, false]) for (const h of hz) for (const s of ['notices,names,routeNumbers', 'notices']) tries.push([dirt, h, s]);
+  let r, j, used = {};
+  for (const [dirt, h, sv] of tries) {
     sp.set('spans', sv);
     if (h) sp.set('vehicle[shippedHazardousGoods]', h); else sp.delete('vehicle[shippedHazardousGoods]');
+    if (dirt) sp.set('avoid[features]', 'dirtRoad'); else sp.delete('avoid[features]');
+    used = { avoidDirt: dirt, hazmat: h, spans: sv };
     r = await fetch(u);
     j = await r.json().catch(() => ({}));
     if (r.ok) break;
@@ -245,12 +248,19 @@ async function hereRoute(b, env) {
       const a = spans[i].offset, z = i + 1 < spans.length ? spans[i + 1].offset : pts.length - 1;
       const name = spans[i].routeNumbers?.[0]?.value || spans[i].names?.[0]?.value || '';
       if (z > a) steps.push({ name, instruction: '', type: 6, way_points: [base + a, base + z] });
-      for (const ni of spans[i].notices || []) { const n = (s.notices || [])[ni]; if (n) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: pts[a] }); }
+      for (const ni of spans[i].notices || []) {
+        const n = (s.notices || [])[ni]; if (!n) continue;
+        const prev = notices.find(x => x.code === n.code && x.title === n.title && x.endIdx === base + a - 0 && x.path);
+        const path = pts.slice(a, Math.min(z + 1, a + 400));
+        if (prev) { prev.path.push(...path.slice(1)); prev.endIdx = base + z; continue; }
+        notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: pts[a], path, endIdx: base + z });
+      }
     }
-    for (const n of s.notices || []) if (!notices.some(x => x.title === n.title && x.code === n.code)) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: null });
+    for (const n of s.notices || []) if (!notices.some(x => x.title === n.title && x.code === n.code)) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: null, located: false });
     if (!spans.length) for (const ac of s.actions || []) steps.push({ name: '', instruction: ac.instruction || '', type: 6, way_points: [base + (ac.offset || 0), base + (ac.offset || 0)] });
   }
-  return { type: 'FeatureCollection', source: 'here', notices,
+  for (const n of notices) { if (n.located === undefined) n.located = true; delete n.endIdx; }
+  return { type: 'FeatureCollection', source: 'here', notices, request: used,
     features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: { summary: { distance: dist, duration: dur }, segments: [{ steps }] } }] };
 }
 

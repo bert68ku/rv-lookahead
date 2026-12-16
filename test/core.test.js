@@ -58,4 +58,4 @@ console.log('ROADS OK',bx.length,'boxes');}
 assert.equal(C6.classifyPoi({highway:'rest_area'}),'rest');assert.equal(C6.classifyPoi({amenity:'fuel',brand:"Love's"}),'truck');assert.equal(C6.classifyPoi({amenity:'fuel',hgv:'yes'}),'truck');
 assert.equal(C6.classifyPoi({amenity:'fuel',brand:'Shell'}),'fuel');assert.equal(C6.classifyPoi({amenity:'fast_food'}),'food');assert.equal(C6.classifyPoi({amenity:'sanitary_dump_station'}),'dump');
 assert.equal(C6.classifyPoi({amenity:'fuel',name:'Petro Stopping Center'}),'truck');
-const q=C6.poiQuery([{min_latitude:39,min_longitude:-100,max_latitude:39.1,max_longitude:-99.9}]);assert(q.includes('rest_area|services'));console.log('POI OK');}
+const q=C6.poiQuery([{min_latitude:39,min_longitude:-100,max_latitude:39.1,max_longitude:-99.9}]);assert(q.includes('rest_area|services'));assert(q.includes('camp_site|caravan_site'));assert.equal(C6.classifyPoi({tourism:'caravan_site'}),'camp');assert.equal(C6.classifyPoi({tourism:'camp_site',caravans:'no'}),null);assert.equal(C6.classifyPoi({tourism:'camp_site'}),'camp');console.log('POI OK');}

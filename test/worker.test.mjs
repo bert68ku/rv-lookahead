@@ -25,7 +25,7 @@ globalThis.fetch=async(u,o)=>{u=String(u);calls.push(u);
  if(u.includes('router.hereapi.com')){globalThis.hereU=(globalThis.hereU||[]);globalThis.hereU.push(u);
    if(u.includes('flammable%2Cgas'))return Response.json({title:'Malformed request',cause:'bad shippedHazardousGoods'},{status:400});
    const pl=fenc({precision:5,thirdDim:0,thirdDimPrecision:0,polyline:[[39,-105],[39,-104.5],[39.2,-104]]});
-   return Response.json({routes:[{sections:[{polyline:pl,summary:{length:90000,duration:3600},notices:[{code:'violatedVehicleRestriction',severity:'critical',title:'Violated vehicle restriction.',details:[{type:'restriction',maxHeight:390}]}],
+   return Response.json({routes:[{sections:[{polyline:pl,summary:{length:90000,duration:3600},notices:[{code:'violatedVehicleRestriction',severity:'critical',title:'Violated vehicle restriction.',details:[{type:'restriction',maxHeight:390}]},{code:'violatedAvoidDirtRoad',severity:'critical',title:'Violated avoid dirt road.'}],
      spans:[{offset:0,routeNumbers:[{value:'I-70'}],notices:[0]},{offset:1,names:[{value:'Main St'}]}]}]}]});}
  if(u.includes('/traffic/tile/flow/'))return new Response(new Uint8Array([137,80,78,71]),{headers:{'Content-Type':'image/png'}});
  return new Response('nope',{status:404});};
@@ -56,8 +56,8 @@ console.log('TOMTOM OK');
 {env.HERE_KEY='hk';const body=C.orsBody([-105,39],[-104,39.2],{heightFt:13.5,widthFt:8.5,totalFt:65,weightLb:31000,trailerFt:45.4},true);
 const r=await w.fetch(new Request('https://h.dev/here/route',{method:'POST',headers:{Origin:'https://bert68ku.github.io','X-App-Token':'tok','Content-Type':'application/json'},body:JSON.stringify(body)}),env,ctx);const j=await r.json();
 assert.equal(r.status,200,JSON.stringify(j));const last=globalThis.hereU.pop();console.log(decodeURIComponent(last).replace(/apiKey=\w+/,''));
-assert.ok(last.includes('vehicle%5Bheight%5D=411'));assert.ok(decodeURIComponent(last).endsWith('shippedHazardousGoods]=flammable'));
+assert.ok(last.includes('vehicle%5Bheight%5D=411'));assert.ok(/shippedHazardousGoods\]=flammable(&|$)/.test(decodeURIComponent(last)));assert.ok(decodeURIComponent(last).includes('avoid[features]=dirtRoad'));assert.equal(j.request.avoidDirt,true);
 const pr=C.parseOrs(j);assert.equal(pr.coords.length,3);assert.equal(pr.summary.duration,3600);assert.deepEqual(pr.steps.map(s=>s.name),['I-70','Main St']);
-assert.equal(j.notices[0].details[0].maxHeight,390);assert.deepEqual(j.notices[0].at,[-105,39]);
+assert.equal(j.notices[0].details[0].maxHeight,390);assert.deepEqual(j.notices[0].at,[-105,39]);assert.equal(j.notices[0].located,true);assert.equal(j.notices[0].path.length,2);assert.equal(j.notices[1].code,'violatedAvoidDirtRoad');assert.equal(j.notices[1].located,false);
 assert.equal((await go('/health'))[1].here,true);console.log('HERE OK');}
 console.log('WORKER OK');

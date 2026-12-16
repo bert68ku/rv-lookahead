@@ -101,23 +101,55 @@ function drawBands(si) {
   });
 }
 
-// Restrictions HERE could not route around (low clearance, weight, length). Shown loud, on the card and the map.
+// HERE route notices (codes per HERE SectionNoticeCode list). Critical = HERE says the route breaks a rule or
+// restriction for your rig it could not avoid. Caution = may apply (time-dependent, seasonal, no-through).
+const NOTICE_PLAIN = {
+  violatedVehicleRestriction: 'Road restricted for your rig (height, weight, length or width)',
+  potentialVehicleRestriction: 'Road may be restricted for your rig at some times',
+  violatedAvoidDirtRoad: 'Unpaved (dirt) road HERE could not avoid',
+  violatedAvoidTunnel: 'Tunnel HERE could not avoid',
+  violatedBlockedRoad: 'Road blocked (closure or traffic event)',
+  violatedAvoidSeasonalClosure: 'Seasonal closure HERE could not avoid',
+  seasonalClosure: 'Seasonal closure on route',
+  noThroughRestriction: 'No-through-traffic road on route',
+  violatedTurnRestriction: 'Time-restricted turn',
+  violatedAvoidDifficultTurns: 'Difficult turn HERE could not avoid',
+  violatedAvoidTruckRoadType: 'Restricted truck road type',
+  violatedCriticalRule: 'Route breaks a critical rule (no detail given)',
+};
+const IGNORE_NOTICE = /^(tolls?DataUnavailable|tollsDataTemporarilyUnavailable|simplePolyline|tollTransponder)$/;
 function noticeText(n) {
   const d = (n.details || [])[0] || {}, x = [];
-  if (d.maxHeight) { const inch = Math.round(d.maxHeight / 2.54); x.push('max height ' + Math.floor(inch / 12) + "'" + (inch % 12) + '" (your rig ' + S.heightFt + ' ft)'); }
+  if (d.maxHeight) { const inch = Math.round(d.maxHeight / 2.54); x.push('posted max height ' + Math.floor(inch / 12) + "'" + (inch % 12) + '" (your rig ' + S.heightFt + ' ft)'); }
   if (d.maxWidth) x.push('max width ' + (d.maxWidth / 30.48).toFixed(1) + ' ft');
   if (d.maxLength) x.push('max length ' + (d.maxLength / 30.48).toFixed(1) + ' ft');
   if (d.maxGrossWeight) x.push('max weight ' + Math.round(d.maxGrossWeight * 2.20462).toLocaleString() + ' lb');
-  return (n.title || n.code) + (x.length ? ': ' + x.join(', ') : '') + (d.cause ? ' (' + d.cause + ')' : '');
+  return (NOTICE_PLAIN[n.code] || n.title || n.code) + (x.length ? ': ' + x.join(', ') : '') + (d.cause ? ' (' + d.cause + ')' : '');
 }
+const noticeList = () => (route?.notices || []).filter(n => !IGNORE_NOTICE.test(n.code || ''));
+const isCrit = n => n.severity === 'critical' || /^violated/.test(n.code || '');
 function noticeHtml() {
-  const ns = (route.notices || []).filter(n => n.severity === 'critical' || /violated|restriction/i.test(n.code || ''));
-  if (!ns.length) return route.source && /^HERE/.test(route.source) ? '<div class="ok" style="flex-basis:100%"><b>No clearance, weight or size restrictions on this route</b> for your rig (HERE).</div>' : '';
-  return `<div class="err" style="flex-basis:100%"><b>⚠ ${ns.length} restriction${ns.length > 1 ? 's' : ''} this route could not avoid.</b> Check before you drive:<ul>` + ns.map(n => `<li>${esc(noticeText(n))}${n.at ? ` · <a href="#" data-nat="${n.at[1]},${n.at[0]}">show on map</a>` : ''}</li>`).join('') + '</ul></div>';
+  const here = route.source && /^HERE/.test(route.source);
+  if (!here) return `<div class="nb warn" style="flex-basis:100%"><b>Clearances: unknown.</b> This route came from OpenRouteService, which applies your height and weight but does not report restrictions it could not avoid. Watch posted signs.</div>`;
+  const ns = noticeList();
+  const caveat = '<span class="note"> Based on HERE map data, which can be missing or out of date. Not a guarantee: obey posted signs.</span>';
+  if (!ns.length) return `<div class="nb ok" style="flex-basis:100%"><b>HERE reported nothing on this route it couldn't avoid</b> for ${S.heightFt} ft tall, ${S.totalFt} ft, ${Math.round(S.weightLb).toLocaleString()} lb${route.avoidDirt === false ? '' : ', unpaved roads avoided'}.${caveat}</div>`;
+  const row = n => `<li><span class="tag" style="background:${isCrit(n) ? '#c0392b' : '#c27a00'}">${isCrit(n) ? 'Could not avoid' : 'Caution'}</span> ${esc(noticeText(n))}` +
+    (n.at ? ` · <a href="#" data-nat="${n.at[1]},${n.at[0]}">show on map</a>${n.mi != null ? ' (mile ' + Math.round(n.mi) + ')' : ''}` : ' · <i>HERE did not say where on the route</i>') +
+    ` <span class="note">[HERE ${esc(n.code || '')}]</span></li>`;
+  const crit = ns.filter(isCrit).length;
+  return `<div class="nb ${crit ? 'err' : 'warn'}" style="flex-basis:100%"><b>⚠ ${crit ? crit + ' restriction' + (crit > 1 ? 's' : '') + ' HERE could not route around' : 'Cautions from HERE'}.</b> Check these before you drive:<ul>` + ns.map(row).join('') + `</ul>${caveat}</div>`;
 }
 function drawNotices() {
   lyr.notice.clearLayers();
-  for (const n of route?.notices || []) if (n.at) L.marker([n.at[1], n.at[0]], { icon: L.divIcon({ className: 'nt', html: '⚠', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 1000 }).bindPopup(esc(noticeText(n))).addTo(lyr.notice);
+  for (const n of noticeList()) {
+    if (!n.at) continue;
+    const col = isCrit(n) ? '#c0392b' : '#c27a00';
+    if (n.path && n.path.length > 1) L.polyline(n.path.map(c => [c[1], c[0]]), { color: col, weight: 9, opacity: .55 }).addTo(lyr.notice);
+    if (route && n.mi == null) { const k = C.nearestIndex(route.coords, n.at, 0, route.coords.length - 1).index; n.mi = route.dist[k] / C.MI; }
+    L.marker([n.at[1], n.at[0]], { icon: L.divIcon({ className: 'nt' + (isCrit(n) ? '' : ' cau'), html: '⚠', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 1000 })
+      .bindPopup(`<b>${esc(noticeText(n))}</b><br>Source: HERE notice ${esc(n.code || '')}${n.mi != null ? '<br>About mile ' + Math.round(n.mi) + ' of the route' : ''}`).addTo(lyr.notice);
+  }
 }
 document.addEventListener('click', e => { const l = e.target.closest('a[data-nat]'); if (!l) return; e.preventDefault(); const [la, lo] = l.dataset.nat.split(',').map(Number); map.setView([la, lo], 15); $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
 
@@ -157,7 +189,7 @@ async function getRoute(a, b) {
   if (helperOn() && P.helper.caps.here) {
     try {
       const j = await P.helper.call('/here/route', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(C.orsBody(a, b, rig(), S.hazmat)) });
-      return Object.assign(C.parseOrs(j), { source: 'HERE truck routing', notices: j.notices || [] });
+      return Object.assign(C.parseOrs(j), { source: 'HERE truck routing', notices: j.notices || [], avoidDirt: j.request ? j.request.avoidDirt : null });
     } catch (e) {
       if (/no truck-legal route/i.test(e.message)) throw e;
       const r = await getRouteOrs(a, b);
@@ -649,6 +681,7 @@ const POI = {
   services: { label: 'Service plaza', letter: 'S', col: '#00695c' },
   truck: { label: 'Truck stop', letter: 'T', col: '#1565c0' },
   fuel: { label: 'Fuel', letter: 'F', col: '#5c6bc0' },
+  camp: { label: 'Campground / RV park', letter: 'A', col: '#1f8a4c' },
   dump: { label: 'Dump station', letter: 'D', col: '#6d4c41' },
   propane: { label: 'Propane', letter: 'P', col: '#ef6c00' },
   store: { label: 'Convenience store', letter: 'C', col: '#7b1fa2' },
@@ -657,41 +690,55 @@ const POI = {
   weigh: { label: 'Weigh station', letter: 'X', col: '#8d6e63' },
 };
 let pois = [];
-let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn2')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: true, store: true, dump: true, propane: true, food: true, repair: false, weigh: false };
+let poiOn = (() => { try { return JSON.parse(localStorage.getItem('rvla.poiOn3')) || null; } catch { return null; } })() || { rest: true, services: true, truck: true, fuel: true, store: true, camp: true, dump: true, propane: true, food: true, repair: false, weigh: false };
 
+let poiScope = store.get('poiScope', 'next8');   // 'next8' or 'all' (whole remaining route)
+let poiSort = store.get('poiSort', 'route');     // 'route' (order you reach them) or 'near' (closest to the route first)
+let poiRun = 0, poiGaps = '';
+const scopeText = () => poiScope === 'all' ? 'the rest of your route' : 'the next 8 hours of route';
 async function routePois() {
   if (!route) return;
+  const run = ++poiRun;
   const si = startIndex();
-  const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());
+  const end = poiScope === 'all' ? route.coords.length - 1 : C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());
   const boxes = C.routeBoxes(route.coords, si, end, 30000, Math.max(1, poiMi) * C.MI + 200);
   $('poiSrc').textContent = 'OpenStreetMap';
-  $('poiList').innerHTML = '<p class="note">Finding rest areas, truck stops, food and dump stations along the next 8 hours...</p>';
-  try {
-    const els = await overpass(C.poiQuery(boxes), m => { $('poiSrc').textContent = 'OpenStreetMap: ' + m; });
-    const seen = new Set();
-    pois = [];
-    for (const el of els) {
-      const t = el.tags || {}, kind = C.classifyPoi(t);
-      const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
-      if (!kind || lat == null) continue;
-      const near = C.nearestIndex(route.coords, [lon, lat], si, end);
-      const off = near.meters / C.MI;
-      if (off > Math.max(1, poiMi)) continue;   // the distance picker filters further at render
-      const key = kind + Math.round(lat * 500) + ',' + Math.round(lon * 500);
-      if (seen.has(key)) continue; seen.add(key);
-      pois.push({ kind, t, lat, lon, off, idx: near.index, hrs: (route.time[near.index] - route.time[si]) * pace() / 3600,
-        mi: (route.dist[near.index] - route.dist[si]) / C.MI, name: t.name || t.brand || POI[kind].label });
-    }
-    pois.sort((a, b) => a.hrs - b.hrs);
-    renderPois(); resolveLogos();
-  } catch (e) { pois = []; $('poiList').innerHTML = `<p class="note err">OpenStreetMap stops failed: ${esc(e.message)}</p>`; }
-  if (helperOn() && P.helper.caps.tomtom) { try { await tomtomPois(si, end); } catch (e) { $('poiSrc').textContent = 'TomTom failed: ' + e.message; } }
+  $('poiList').innerHTML = `<p class="note">Finding stops along ${scopeText()}...</p>`;
+  const seen = new Set(), found = [];
+  const B = 12, batches = Math.ceil(boxes.length / B);
+  let failed = 0;
+  for (let n = 0; n < batches; n++) {
+    if (run !== poiRun) return;
+    try {
+      const els = await overpass(C.poiQuery(boxes.slice(n * B, n * B + B)), m => { if (run === poiRun) $('poiSrc').textContent = `OpenStreetMap, section ${n + 1} of ${batches}: ${m}`; });
+      for (const el of els) {
+        const t = el.tags || {}, kind = C.classifyPoi(t);
+        const lat = el.lat ?? el.center?.lat, lon = el.lon ?? el.center?.lon;
+        if (!kind || lat == null) continue;
+        const near = C.nearestIndex(route.coords, [lon, lat], si, end);
+        const off = near.meters / C.MI;
+        if (off > Math.max(1, poiMi)) continue;   // the distance picker filters further at render
+        const key = kind + Math.round(lat * 500) + ',' + Math.round(lon * 500);
+        if (seen.has(key)) continue; seen.add(key);
+        found.push({ kind, t, lat, lon, off, idx: near.index, hrs: (route.time[near.index] - route.time[si]) * pace() / 3600,
+          mi: (route.dist[near.index] - route.dist[si]) / C.MI, name: t.name || t.brand || POI[kind].label });
+      }
+    } catch (e) { failed++; }
+    if (run !== poiRun) return;
+    pois = found.slice().sort((a, b) => a.hrs - b.hrs);
+    poiGaps = failed ? `${failed} of ${batches} map sections failed to load, so this list has gaps. Tap Refresh to retry.` : '';
+    renderPois();
+  }
+  $('poiSrc').textContent = 'OpenStreetMap' + (failed ? ` (${failed} of ${batches} sections failed)` : '');
+  resolveLogos();
+  if (helperOn() && P.helper.caps.tomtom) { try { await tomtomPois(si, end, run); } catch (e) { $('poiSrc').textContent = 'TomTom failed: ' + e.message; } }
 }
 
 // TomTom Along Route Search: commercial POI data (brands, phone, hours, exact detour time).
 // Route is split into ~1 h pieces because each call returns at most 20 per category.
-async function tomtomPois(si, end) {
+async function tomtomPois(si, end, run) {
   const t0 = route.time[si], segs = [];
+  const MAXSEG = 30;   // each piece is several TomTom searches; cap so one refresh stays well inside the free daily limit
   for (let a = si; a < end;) {
     const b = Math.min(end, C.indexAtTime(route.time, route.time[a] + 3600 / pace()));
     if (b <= a) break;
@@ -700,9 +747,11 @@ async function tomtomPois(si, end) {
     if (pts[pts.length - 1] !== route.coords[b]) pts.push(route.coords[b]);
     segs.push(pts); a = b;
   }
+  const capped = segs.length > MAXSEG; if (capped) segs.length = MAXSEG;
   $('poiSrc').textContent = 'Adding TomTom data...';
   let added = 0, merged = 0, failed = 0;
   const res = await Promise.all(segs.map(pts => P.helper.call('/tt/along', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts, maxDetour: Math.min(3600, Math.max(900, poiMi * 150)) }) }).catch(() => null)));
+  if (run !== undefined && run !== poiRun) return;
   for (const r of res) {
     if (!r) { failed++; continue; }
     for (const g of r.kinds || []) for (const x of g.results || []) {
@@ -721,7 +770,7 @@ async function tomtomPois(si, end) {
     }
   }
   pois.sort((a, b) => a.hrs - b.hrs);
-  $('poiSrc').textContent = `OpenStreetMap + TomTom (${added} added, ${merged} matched${failed ? ', ' + failed + ' pieces failed' : ''})`;
+  $('poiSrc').textContent = `OpenStreetMap + TomTom (${added} added, ${merged} matched${failed ? ', ' + failed + ' pieces failed' : ''}${capped ? ', TomTom covers the first ' + MAXSEG + ' driving hours only' : ''})`;
   renderPois();
 }
 
@@ -734,6 +783,7 @@ function openAt(ranges, hrs) {
 
 function poiExtras(p) {
   const t = p.t, x = [], tt = p.tt;
+  if (p.kind === 'camp') { const f = C.fit(t, rig()); if (f && f.note) x.push(f.note); x.push(...C.amenities(t).filter(v => v !== 'Free')); if (/koa/i.test(p.name)) x.push('KOA'); }
   if (tt) {
     if (tt.brand && tt.brand !== p.name) x.push(tt.brand);
     const o = openAt(tt.hours, p.hrs); if (o !== null) x.push(o ? 'Open when you arrive' : 'CLOSED when you arrive');
@@ -786,19 +836,26 @@ async function resolveLogos() {
   try { localStorage.setItem(LOGO_KEY, JSON.stringify(logos)); } catch {}
   if (need.length) renderPois();
 }
-// Must-have amenity filters (OSM tags, checked on the OSM wiki Key:fuel:* page). Only fuel-type stops are filtered.
+// Must-have amenity filters (OSM tags, checked on the OSM wiki Key:fuel:* page).
+// Three states: 'yes' (tagged yes), 'no' (tagged no), 'unknown' (not tagged: most stops). Unknown is NOT the same as no.
+const tri = (t, yes, keys) => yes(t) ? 'yes' : keys.some(k => t[k] === 'no') ? 'no' : 'unknown';
 const NEED = {
-  diesel: { label: 'Diesel', ok: t => t['fuel:diesel'] === 'yes' || t['fuel:HGV_diesel'] === 'yes' },
-  hgv: { label: 'Truck diesel lanes', ok: t => t['fuel:HGV_diesel'] === 'yes' || t.hgv === 'yes' },
-  def: { label: 'DEF', ok: t => t['fuel:adblue'] === 'yes' || t['fuel:adblue:canister'] === 'yes' },
-  lpg: { label: 'Propane', ok: t => t['fuel:lpg'] === 'yes' },
-  shower: { label: 'Showers', ok: t => t.shower === 'yes' || t.showers === 'yes' || (t.shower && t.shower !== 'no') },
-  dump: { label: 'Dump', ok: t => t.sanitary_dump_station === 'yes' },
+  diesel: { label: 'Diesel', st: t => tri(t, t => t['fuel:diesel'] === 'yes' || t['fuel:HGV_diesel'] === 'yes', ['fuel:diesel']) },
+  hgv: { label: 'Truck diesel lanes', st: t => tri(t, t => t['fuel:HGV_diesel'] === 'yes' || t.hgv === 'yes', ['fuel:HGV_diesel', 'hgv']) },
+  def: { label: 'DEF', st: t => tri(t, t => t['fuel:adblue'] === 'yes' || t['fuel:adblue:canister'] === 'yes', ['fuel:adblue']) },
+  lpg: { label: 'Propane', st: t => tri(t, t => t['fuel:lpg'] === 'yes', ['fuel:lpg']) },
+  shower: { label: 'Showers', st: t => tri(t, t => t.shower === 'yes' || t.showers === 'yes' || (!!t.shower && t.shower !== 'no'), ['shower', 'showers']) },
+  dump: { label: 'Dump', st: t => tri(t, t => t.sanitary_dump_station === 'yes', ['sanitary_dump_station']) },
 };
 let poiNeed = store.get('poiNeed', {});
+let poiUnknown = store.get('poiUnknown', true);   // keep stops where the amenity is simply not listed
+let poiBrand = {};                                 // brand filter, this session only
 let poiMi = +store.get('poiMi', 1);
-const FUELISH = new Set(['fuel', 'truck', 'services']);
-const passNeed = p => !FUELISH.has(p.kind) || Object.keys(poiNeed).filter(k => poiNeed[k]).every(k => NEED[k].ok(p.t || {}));
+const FUELISH = new Set(['fuel', 'truck', 'services', 'camp']);
+const needOnKeys = () => Object.keys(poiNeed).filter(k => poiNeed[k] && NEED[k]);
+const passNeed = p => !needOnKeys().length || (FUELISH.has(p.kind) && needOnKeys().every(k => { const s = NEED[k].st(p.t || {}); return s === 'yes' || (s === 'unknown' && poiUnknown); }));
+const needBadges = p => FUELISH.has(p.kind) ? needOnKeys().map(k => NEED[k].st(p.t || {}) === 'yes' ? `<span class="yes">✓ ${NEED[k].label}</span>` : `<span class="unk">? ${NEED[k].label} not listed</span>`).join(' ') : '';
+const brandOf = p => (p.t && p.t.brand) || (p.tt && p.tt.brand) || '';
 
 const logoImg = (u, cls) => u ? `<img class="${cls}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
 
@@ -807,34 +864,49 @@ function renderPois() {
   const counts = {};
   pois.forEach(p => { counts[p.kind] = (counts[p.kind] || 0) + 1; });
   $('poiChips').innerHTML = Object.entries(POI).map(([k, v]) => `<button type="button" class="chip" data-k="${k}" aria-pressed="${!!poiOn[k]}" style="--c:${v.col}">${v.label} <small>${counts[k] || 0}</small></button>`).join('');
-  const needOn = Object.keys(poiNeed).filter(k => poiNeed[k]);
-  $('poiNeed').innerHTML = '<span class="note">Must have:</span> ' + Object.entries(NEED).map(([k, v]) => `<button type="button" class="chip" data-need="${k}" aria-pressed="${!!poiNeed[k]}" style="--c:#37474f">${v.label}</button>`).join('') +
-    ` <label class="note">Within <select id="poiMi">${[0.5, 1, 2, 5, 10, 15, 25].map(m => `<option value="${m}"${m === poiMi ? ' selected' : ''}>${m} mi</option>`).join('')}</select> of route</label>` +
-    (needOn.length ? '<p class="note">Fuel stops only show when OpenStreetMap lists every checked item. Untagged doesn\'t mean unavailable, so call ahead.</p>' : '');
-  const list = pois.filter(p => poiOn[p.kind] && p.off <= poiMi && passNeed(p));
-  $('poiList').innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Mile</th><th>Stop</th><th>Details</th></tr></thead><tbody>` +
-    list.slice(0, 250).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td>
+  const needOn = needOnKeys();
+  const bc = {}; pois.forEach(p => { const b = brandOf(p); if (b && poiOn[p.kind]) bc[b] = (bc[b] || 0) + 1; });
+  const brands = Object.entries(bc).sort((x, y) => y[1] - x[1]).slice(0, 10);
+  for (const b of Object.keys(poiBrand)) if (!bc[b]) delete poiBrand[b];
+  const brandOn = Object.keys(poiBrand).filter(b => poiBrand[b]);
+  const sel = (id, cur, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+  $('poiNeed').innerHTML =
+    `<div class="ctl"><label class="note">Search ${sel('poiScope', poiScope, [['next8', 'next 8 hours'], ['all', 'whole route']])}</label>` +
+    ` <label class="note">within ${sel('poiMi', poiMi, [0.5, 1, 2, 5, 10, 15, 25].map(m => [m, m + ' mi']))} of route</label>` +
+    ` <label class="note">Sort ${sel('poiSort', poiSort, [['route', 'in route order'], ['near', 'closest to route']])}</label></div>` +
+    (brands.length ? '<div class="ctl"><span class="note">Brand:</span> ' + brands.map(([b, n]) => `<button type="button" class="chip" data-brand="${esc(b)}" aria-pressed="${!!poiBrand[b]}" style="--c:#263238">${esc(b)} <small>${n}</small></button>`).join('') + '</div>' : '') +
+    '<div class="ctl"><span class="note">Must have:</span> ' + Object.entries(NEED).map(([k, v]) => `<button type="button" class="chip" data-need="${k}" aria-pressed="${!!poiNeed[k]}" style="--c:#37474f">${v.label}</button>`).join('') +
+    (needOn.length ? ` <label class="note"><input type="checkbox" id="poiUnknown"${poiUnknown ? ' checked' : ''}> also show stops where it is not listed</label>` : '') + '</div>' +
+    (needOn.length ? '<p class="note">✓ means OpenStreetMap lists it. ? means nobody has recorded it either way, which is most stops. Not listed does not mean not available, so call ahead.</p>' : '') +
+    (poiGaps ? `<p class="note err">${esc(poiGaps)}</p>` : '');
+  const list = pois.filter(p => poiOn[p.kind] && p.off <= poiMi && passNeed(p) && (!brandOn.length || poiBrand[brandOf(p)]));
+  if (poiSort === 'near') list.sort((x, y) => x.off - y.off);
+  $('poiList').innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Mile</th><th>Off route</th><th>Stop</th><th>Details</th></tr></thead><tbody>` +
+    list.slice(0, 400).map((p, n) => `<tr data-n="${pois.indexOf(p)}"><td>${etaText(p.hrs)}</td><td class="n">${Math.round(p.mi)}</td><td class="n">${p.off < 0.1 ? 'on route' : p.off.toFixed(1) + ' mi'}</td>
       <td><span class="tag" style="background:${POI[p.kind].col}">${POI[p.kind].label}</span> ${logoImg(logoFor(p), 'plogo')}<b>${esc(p.name)}</b></td>
-      <td>${esc(poiExtras(p).join(' · '))}${p.off >= 0.15 ? (poiExtras(p).length ? ' · ' : '') + p.off.toFixed(1) + ' mi off' : ''}
-        · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? ` · <a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</td></tr>`).join('') + '</tbody></table></div>'
-    : `<p class="note">Nothing matches within ${poiMi} mi of the next 8 hours of route. Turn on more types, drop a must-have, or widen the distance.</p>`;
+      <td>${needBadges(p)} ${esc(poiExtras(p).join(' · '))}
+        · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}" target="_blank" rel="noopener">Map</a>${p.tt?.url ? ` · <a href="${esc(/^https?:/.test(p.tt.url) ? p.tt.url : 'https://' + p.tt.url)}" target="_blank" rel="noopener">Site</a>` : ''}</td></tr>`).join('') + '</tbody></table></div>' + `<p class="note">${list.length > 400 ? 'Showing the first 400 of ' + list.length + '. Narrow the filters to see the rest.' : list.length + ' stops shown.'}</p>`
+    : `<p class="note">Nothing matches within ${poiMi} mi of ${scopeText()}. Turn on more types, clear a brand or must-have, or widen the distance.</p>`;
   lyr.poi.clearLayers();
   list.forEach(p => { const lg = logoFor(p); L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'poi' + (lg ? ' logo' : ''), html: `<span style="background:${POI[p.kind].col};--c:${POI[p.kind].col}">${lg ? logoImg(lg, '') : POI[p.kind].letter}</span>`, iconSize: lg ? [28, 28] : [22, 22], iconAnchor: lg ? [14, 14] : [11, 11] }) })
     .bindPopup(`${logoImg(lg, 'plogo')}<b>${esc(p.name)}</b><br>${POI[p.kind].label} · ${esc(poiExtras(p).join(', '))}<br>About ${etaText(p.hrs)}, mile ${Math.round(p.mi)}`).addTo(lyr.poi); });
 }
 $('poiNeed').addEventListener('click', e => {
-  const b = e.target.closest('button[data-need]'); if (!b) return;
-  poiNeed[b.dataset.need] = !poiNeed[b.dataset.need]; store.set('poiNeed', poiNeed); renderPois();
+  const b = e.target.closest('button[data-need]'), br = e.target.closest('button[data-brand]');
+  if (b) { poiNeed[b.dataset.need] = !poiNeed[b.dataset.need]; store.set('poiNeed', poiNeed); renderPois(); }
+  if (br) { poiBrand[br.dataset.brand] = !poiBrand[br.dataset.brand]; renderPois(); }
 });
 $('poiNeed').addEventListener('change', e => {
-  if (e.target.id !== 'poiMi') return;
-  const was = poiMi; poiMi = +e.target.value; store.set('poiMi', poiMi);
-  if (poiMi > was && poiMi > 1) routePois(); else renderPois();
+  const id = e.target.id;
+  if (id === 'poiMi') { const was = poiMi; poiMi = +e.target.value; store.set('poiMi', poiMi); if (poiMi > was && poiMi > 1) routePois(); else renderPois(); }
+  if (id === 'poiScope') { poiScope = e.target.value; store.set('poiScope', poiScope); routePois(); }
+  if (id === 'poiSort') { poiSort = e.target.value; store.set('poiSort', poiSort); renderPois(); }
+  if (id === 'poiUnknown') { poiUnknown = e.target.checked; store.set('poiUnknown', poiUnknown); renderPois(); }
 });
 $('poiChips').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]'); if (!b) return;
   poiOn[b.dataset.k] = !poiOn[b.dataset.k];
-  try { localStorage.setItem('rvla.poiOn2', JSON.stringify(poiOn)); } catch {}
+  try { localStorage.setItem('rvla.poiOn3', JSON.stringify(poiOn)); } catch {}
   renderPois();
 });
 $('poiList').addEventListener('click', e => {
@@ -1035,7 +1107,7 @@ else if (!S.key) status('Start in Settings: paste your free OpenRouteService key
     $('tOut').innerHTML = `<p class="big">${legs.length} legs, ${Math.round(totMi)} miles, trip ends ${fmtD(legs[legs.length - 1].leave)}</p>` + legs.map(l => `
       <div class="leg"><h3><span class="tl">${LET[l.i]}</span> ${esc(l.to.label)}</h3>
         <p><b>Drive ${fmtD(l.depart)}${l.days > 1 ? ' to ' + fmtD(l.arrive) : ''}</b>: ${Math.round(l.mi)} mi, about ${C.fmtHrs(l.hrs)} of driving from ${esc(l.fromLabel)}${l.days > 1 ? `, <b>${l.days} driving days</b> at ${T.maxHrs} h a day (${l.days - 1} overnight stop${l.days > 2 ? 's' : ''} on the way)` : ''}.</p>
-        ${(l.r.notices || []).length ? `<p class="err">⚠ ${l.r.notices.length} restriction${l.r.notices.length > 1 ? 's' : ''} on this leg: ${esc(l.r.notices.map(noticeText).join('; '))}</p>` : ''}
+        ${(() => { const ns = (l.r.notices || []).filter(n => !IGNORE_NOTICE.test(n.code || '')); return !/^HERE/.test(l.r.source || '') ? '<p class="note warn">Clearances unknown on this leg (OpenRouteService).</p>' : ns.length ? `<p class="err">⚠ HERE: ${esc(ns.map(noticeText).join('; '))}</p>` : '<p class="note">HERE reported nothing it could not avoid on this leg (not a guarantee).</p>'; })()}
         <p><b>Stay ${l.nights} night${l.nights === 1 ? '' : 's'}</b>: ${fmtD(l.arrive)} to ${fmtD(l.leave)}.</p>
         <div class="tStay" id="tStay${l.i}"><p class="note">Checking campgrounds...</p></div>
         <button type="button" class="tDrive" data-i="${l.i}">Drive this leg with the lookahead</button></div>`).join('');
