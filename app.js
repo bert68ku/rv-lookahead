@@ -111,11 +111,12 @@ function startIndex() {
   if (!here) return 0;
   // Follow progress from the last known position so a route that doubles back cannot jump to the wrong pass.
   if (prog.route !== route) prog = { route, i: null };
-  const n = ST.progress(route.coords, route.dist, here, prog.i);
+  const n = ST.progress(route.coords, route.dist, here, prog.i, { heading: hereHeading });
+  offRoute = n.off;
   if (n.off) { route._offRoute = n.meters; return 0; }
   prog.i = n.index; return n.index;
 }
-let prog = { route: null, i: null };
+let prog = { route: null, i: null }, hereHeading = null, offRoute = false;
 
 function drawBands(si) {
   lyr.bands.clearLayers();
@@ -217,11 +218,12 @@ function renderNow() {
   if (!route) { $('now').hidden = true; return; }
   const it = [];
   if (!/^HERE/.test(route.source || '')) it.push({ l: 1, hrs: -1, text: 'Clearances unknown: routed by the backup router', v: 'roads', tag: 'Unknown' });
-  else { const c = noticeList().filter(isCrit).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} the route could not avoid`, v: 'roads', tag: 'Could not avoid' }); }
+  else { const s0 = startIndex(), c = noticeList().filter(n => isCrit(n) && (n.endIdx == null || n.endIdx >= s0)).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} ahead that the route could not avoid`, v: 'roads', tag: 'Could not avoid' }); }
   // Times are worked out from where you are now, and anything already behind you is dropped.
   const si = startIndex();
   for (const s of wxStretches(wxRows || [])) if (s.level && s.b.p.idx >= si) { const h = hrsAt(s.a.p.idx, si); it.push({ l: s.level, hrs: h, text: `${etaText(h)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather', tag: s.level === 2 ? 'Stop and wait' : 'Caution' }); }
   for (const a of alertAreas) if (a.i0 != null && a.i1 >= si) { const h = hrsAt(a.i0, si), l = /^(Extreme|Severe)$/.test(a.severity) ? 2 : 1; it.push({ l, hrs: h, text: `${etaText(h)}: ${a.event} in effect on your route`, v: 'weather', tag: 'Weather alert' }); }
+  for (const a of alertAreas) if (a.unresolved && Date.now() <= a.t1) it.push({ l: /^(Extreme|Severe)$/.test(a.severity) ? 2 : 1, hrs: -0.5, text: `${a.event} near your route. Could not tell whether your route is affected. Read the warning`, v: 'weather', tag: 'Weather alert' });
   for (const o of trafficOut || []) if (o.mag >= 2 && o.idx >= si) { const h = hrsAt(o.idx, si); it.push({ l: o.mag >= 3 ? 2 : 1, hrs: h, text: `${etaText(h)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads', tag: o.closed ? 'Road closed' : o.mag >= 3 ? 'Major delay' : 'Moderate delay' }); }
   it.sort((x, y) => y.l - x.l || x.hrs - y.hrs);
   nowTop = it[0] || null;
@@ -629,8 +631,9 @@ function drawHazards(rows) {
 const zoneCache = new Map();
 async function zoneGeom(url) {
   if (zoneCache.has(url)) return zoneCache.get(url);
-  try { const r = await fetch(url, { headers: { Accept: 'application/geo+json' } }); const g = r.ok ? (await r.json()).geometry : null; zoneCache.set(url, g); return g; }
-  catch { return null; }
+  // undefined = the lookup failed (not cached, so the next refresh tries again); null = weather.gov has no area for it.
+  try { const r = await fetch(url, { headers: { Accept: 'application/geo+json' } }); if (!r.ok) return undefined; const g = (await r.json()).geometry || null; zoneCache.set(url, g); return g; }
+  catch { return undefined; }
 }
 
 async function routeAlerts(pts, rows) {
@@ -653,11 +656,13 @@ async function routeAlerts(pts, rows) {
   if (alertRoute !== route) return;   // alerts for the old route must not be shown on the new one
   const now = Date.now();
   const out = [], areas = [];
-  let zoneFetches = 0;
+  let zoneFetches = 0, anyLost = false;
   for (const f of seen.values()) {
     const a = f.properties;
     let geoms = f.geometry ? [f.geometry] : [];
-    if (!geoms.length) for (const z of (a.affectedZones || []).slice(0, 6)) { if (zoneFetches++ > 24) break; const g = await zoneGeom(z); if (g) geoms.push(g); }
+    let lost = 0;   // areas this alert covers that could not be looked up, so the app cannot say whether your route is inside
+    if (!geoms.length) { const zs = a.affectedZones || []; lost += Math.max(0, zs.length - 6); for (const z of zs.slice(0, 6)) { if (zoneFetches++ > 24) { lost++; continue; } const g = await zoneGeom(z); if (g) geoms.push(g); else if (g === undefined) lost++; } }
+    const unresolved = lost > 0;
     const t0 = Date.parse(a.onset || a.effective) || now, t1 = Date.parse(a.ends || a.expires) || now + 864e5;
     const hits = rows.filter(x => { const eta = now + x.p.hrs * 3600e3; return eta >= t0 && eta <= t1 && geoms.some(g => C.inGeom(route.coords[x.p.idx], g)); });
     const color = sevCol[a.severity] || '#5f6b76';
@@ -672,14 +677,15 @@ async function routeAlerts(pts, rows) {
       L.polyline(seg, { color: EDGE, weight: 5, dashArray: '10 8', opacity: 1, pane: 'p-nws' }).bindPopup(pop)
         .bindTooltip(`${etaText(hits[0].p.hrs)} · ${esc(a.event)}`, { permanent: true, direction: 'bottom', className: 'hz' }).addTo(lyr.alerts);
     }
-    out.push({ a, hits, win, color, hasArea: geoms.length > 0 });
-    areas.push({ event: a.event, severity: a.severity, t0, t1, geoms, i0: hits.length ? hits[0].p.idx : null, i1: hits.length ? hits[hits.length - 1].p.idx : null });
+    if (unresolved) anyLost = true;
+    out.push({ a, hits, win, color, hasArea: geoms.length > 0, unresolved });
+    areas.push({ event: a.event, severity: a.severity, t0, t1, geoms, unresolved: unresolved && !hits.length, i0: hits.length ? hits[0].p.idx : null, i1: hits.length ? hits[hits.length - 1].p.idx : null });
   }
   if (alertRoute !== route) return;
-  alertAreas = areas; svc.alerts = !asked || failed === asked ? 'failed' : failed ? 'partial' : 'ok';
-  out.sort((x, y) => (y.hits.length > 0) - (x.hits.length > 0));
+  alertAreas = areas; svc.alerts = !asked || failed === asked ? 'failed' : failed || anyLost ? 'partial' : 'ok';
+  out.sort((x, y) => (y.hits.length > 0) - (x.hits.length > 0) || (y.unresolved === true) - (x.unresolved === true));
   $('wxAlerts').innerHTML = out.map(o => `<div class="alert" style="border-color:${o.color}"><b>${esc(o.a.event)}</b>${esc(o.a.headline || '')}<br>
-    <span class="note">${o.hits.length ? `<b>You drive through it about ${etaText(o.hits[0].p.hrs)}.</b> ` : 'Near your route, not active where you will be. '}In effect ${esc(o.win)}. ${o.hasArea ? '' : 'No map area published. '}${esc(o.a.areaDesc || '')}</span></div>`).join('') +
+    <span class="note">${o.hits.length ? `<b>You drive through it about ${etaText(o.hits[0].p.hrs)}.</b> ` : o.unresolved ? '<b class="err">⚠ Its area could not be loaded, so the app cannot tell whether your route is affected. Read the warning before you go.</b> ' : 'Near your route, not active where you will be. '}In effect ${esc(o.win)}. ${o.hasArea || o.unresolved ? '' : 'No map area published. '}${esc(o.a.areaDesc || '')}</span></div>`).join('') +
     (svc.alerts === 'ok' ? '' : `<p class="note err">Weather alerts ${svc.alerts === 'partial' ? 'could only be partly checked' : 'could not be checked'} (weather.gov did not answer). No alert shown here does not mean no alert.</p>`);
   renderNow(); renderList();
 }
@@ -1138,6 +1144,7 @@ function dinHtml(r) {
     (d.crit ? `${d.crit} restriction${d.crit > 1 ? 's' : ''} on the way in that the router could not avoid: ${esc(d.critText)}. `
       : !here ? 'Clearances on the way in: unknown (backup router). '
       : d.caution ? `${d.caution} caution${d.caution > 1 ? 's' : ''} on the way in: ${esc(d.cauText)}. ` : 'HERE reported no restrictions on the way in. ') +
+    (sooner && r.hrs * 60 + d.min > 120 ? `<b>More than 2 hours in total (${C.fmtMin(r.hrs * 60 + d.min)}), so it is not recommended for Stop sooner.</b> ` : '') +
     `<span class="note">Routed to the mapped campground point, which may not be the entrance gate. Not a guarantee: obey posted signs.</span></div>`;
 }
 async function checkDetour(r) {
@@ -1149,7 +1156,7 @@ async function checkDetour(r) {
     const ns = (leg.notices || []).filter(n => !IGNORE_NOTICE.test(n.code || ''));
     const crit = ns.filter(isCrit), cau = ns.filter(n => !isCrit(n));
     detours[k] = { min: (leg.summary.duration || leg.time[leg.time.length - 1]) * pace() / 60, mi: (leg.summary.distance || leg.dist[leg.dist.length - 1]) / C.MI,
-      crit: crit.length, critText: crit.map(noticeText).join('; '), caution: cau.length, cauText: cau.map(noticeText).join('; '), source: leg.source || '' };
+      crit: /^HERE/.test(leg.source || '') ? crit.length : null, critText: crit.map(noticeText).join('; '), caution: cau.length, cauText: cau.map(noticeText).join('; '), source: leg.source || '' };
   } catch (e) { detours[k] = { error: e.message }; }
 }
 $('resCard').addEventListener('click', async e => {
@@ -1167,7 +1174,7 @@ const candOf = r => ST.candidate(r, { report: reports[r.id], detour: detours[dke
 let lastShown = [];
 function renderBest() {
   const shown = lastShown, el = $('best'); if (!el) return;
-  const ranked = C.rankStops(shown.map(candOf), { duskMin: +S.duskMin || 0 });
+  const ranked = C.rankStops(shown.map(candOf), { duskMin: +S.duskMin || 0, maxMin: sooner ? 120 : null });
   bestTop = ranked[0] || (shown.length ? { none: true } : null); renderDrive();
   if (!ranked.length) { el.innerHTML = shown.length ? '<div class="bx"><div class="kick">No recommended stop</div><p class="note" style="margin:4px 0 0">Every place found is known to be too short, confirmed full, has a restriction on the drive in, or sits in stop-and-wait weather. Check the list below, or widen the search in Settings.</p></div>' : ''; return; }
   const top = ranked[0], r = top.r;
@@ -1210,8 +1217,8 @@ function renderDrive() {
       fuel = { toReserveMi: f.toReserveMi, reach: f.toReserveMi >= leftMi, byText: etaText((route.time[k] - route.time[si]) * pace() / 3600) };
     }
   }
-  let stop = { state: ['stale', 'near', 'failed'].includes(searchState) ? searchState : searchState === 'done' ? (results.length ? 'none' : 'empty') : searchState === 'idle' ? 'idle' : 'searching' };
-  if (searchState !== 'done') { /* only a finished search may show a pick */ }
+  let stop = { state: offRoute ? 'off' : ['stale', 'near', 'failed'].includes(searchState) ? searchState : searchState === 'done' ? (results.length ? 'none' : 'empty') : searchState === 'idle' ? 'idle' : 'searching' };
+  if (searchState !== 'done' || offRoute) { /* only a finished search, on the route, may show a pick */ }
   else if (bestTop && !bestTop.none) { const r = bestTop.r; stop = { num: r.num, name: r.name, aheadText: C.fmtHrs(r.hrs) + ' ahead', arriveText: arriveText(r), sunMin: bestTop.sunMin, confirmed: bestTop.live === true && bestTop.fitState !== 'unknown' && bestTop.critOnWayIn === 0 }; }
   const rows = ST.dashboard({ leftH, leftMi, arriveText: '~' + etaText(leftH), fuel, concern: nowTop, checks: checksNow(), when: stayToday() ? 'Tonight' : new Date(stay.start + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }), stop });
   const go = { drive: 'roads', fuel: 'stops', concern: nowTop ? nowTop.v : 'weather', stop: 'camps' };
@@ -1283,6 +1290,7 @@ $('follow').addEventListener('click', () => {
   if (!navigator.geolocation) return status('This browser has no location.', true);
   watchId = navigator.geolocation.watchPosition(p => {
     here = [p.coords.longitude, p.coords.latitude]; drawMe();
+    hereHeading = p.coords.speed > 2 && p.coords.heading != null && !isNaN(p.coords.heading) ? p.coords.heading : null;   // heading only means something while moving
     if (!route) return;
     const si = startIndex(); drawBands(si); summary();
     if (document.activeElement !== $('fuelPct')) fuelPlan();   // do not wipe the box while you are typing in it

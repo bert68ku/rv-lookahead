@@ -149,3 +149,35 @@ test('weather alert at the campground feeds the recommendation', () => {
   assert.equal(sev.length, 1); assert.ok(sev[0].why.some(w => w[0] === 'warn' && /High Wind Warning/.test(w[1])));
   assert.equal(ST.candidate(r, { ...ctx, today: false, alert: { event: 'Tornado Warning', severity: 'Extreme' } }).wxLevel, null, 'a later date has no weather claim');
 });
+
+test('fourth review 1: an out-and-back on the same road never walks progress backward', () => {
+  const coords = [], dist = [];
+  for (let i = 0; i <= 20; i++) coords.push([-97 + i * 0.001, 33]);
+  for (let i = 19; i >= 0; i--) coords.push([-97 + i * 0.001, 33]);   // identical points on the way back, about 93 m apart
+  coords.forEach((c, i) => dist.push(i ? dist[i - 1] + C.hav(coords[i - 1], c) : 0));
+  let last = null; const got = [];
+  for (let k = 0; k <= 40; k++) { last = ST.progress(coords, dist, coords[k], last).index; got.push(last); }
+  assert.deepEqual(got, coords.map((_, i) => i), 'position follows the drive out and back, index by index');
+  // GPS noise near the far end must not throw you onto the return leg while a heading says you are still outbound.
+  const noisy = [coords[15][0], 33.0001];
+  assert.equal(ST.progress(coords, dist, noisy, 14, { heading: 90 }).index, 15);
+  assert.equal(ST.progress(coords, dist, noisy, 24, { heading: 270 }).index, 25, 'heading west picks the return leg');
+  // A real small step back (GPS jitter while stopped) holds position instead of running backward.
+  const one = coords.slice(0, 21), od = dist.slice(0, 21);   // a one-way road
+  assert.equal(ST.progress(one, od, one[9], 10).index, 9, 'clearly behind (93 m) is still allowed');
+  assert.equal(ST.progress(one, od, [-97 + 9.7 * 0.001, 33], 10).index, 10, 'a 28 m wobble does not move you back');
+});
+test('fourth review 3: Stop sooner counts the drive in, and a backup-router drive in is not "confirmed"', () => {
+  const r = { id: 'x', name: 'Pine', routeIdx: 5, offMi: 1, hrs: 119 / 60, fit: { state: 'fits', note: 'ok' }, live: true, amen: [] };
+  const ctx = d => ({ report: null, detour: d, wxRows: null, sun: null, today: true });
+  assert.equal(C.rankStops([ST.candidate(r, ctx({ min: 25, crit: 0 }))], { maxMin: 120 }).length, 0, '119 + 25 minutes is over 2 hours');
+  assert.equal(C.rankStops([ST.candidate(r, ctx({ min: 1, crit: 0 }))], { maxMin: 120 }).length, 1);
+  assert.equal(C.rankStops([ST.candidate(r, ctx(null))], { maxMin: 120 }).length, 1, 'before the drive in is known the highway time decides');
+  assert.equal(C.rankStops([ST.candidate(r, ctx({ min: 25, crit: 0 }))], {}).length, 1, 'no limit outside Stop sooner');
+  const backup = C.rankStops([ST.candidate(r, ctx({ min: 5, crit: null }))], {})[0];
+  assert.equal(backup.critOnWayIn, null); assert.ok(backup.why.some(w => w[0] === 'unk' && /unknown/.test(w[1])));
+});
+test('dashboard: off route suspends the stop pick', () => {
+  const row = ST.dashboard({ leftH: 4, leftMi: 240, arriveText: '~4 PM', stop: { state: 'off' } }).find(x => x.k === 'stop');
+  assert.equal(row.big, 'Off route'); assert.equal(row.tone, 'warn');
+});

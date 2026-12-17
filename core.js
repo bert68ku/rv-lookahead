@@ -389,6 +389,7 @@
       if (c.critOnWayIn > 0) continue;                                      // a restriction on the drive in that could not be avoided
       if (c.live === false) continue;                                       // a full site check found nothing open that fits
       if (c.wxLevel === 2) continue;                                        // stop-and-wait weather where you would turn off
+      if (o && o.maxMin != null && c.totalMin != null && c.totalMin > o.maxMin) continue;   // Stop sooner: the whole drive counts, the drive in included
       const why = []; let s = 0;
       if (c.fitState === 'fits') { s += 25; why.push(['ok', c.fitNote || 'Posted length fits your trailer']); }
       else if (c.fitState === 'tight') { s += 14; why.push(['warn', c.fitNote || 'Posted length is tight']); }
@@ -396,7 +397,7 @@
       if (c.live === true) { s += 20; why.push(['ok', 'An open site that fits was reported. Recheck before you book']); }
       else if (c.live === false) { why.push(['warn', 'No open site that fits was found']); }
       else { s += 6; why.push(['unk', 'Availability unknown: no live source for this place']); }
-      if (c.detourMin != null) { s += 15 * Math.max(0, 1 - c.detourMin / 30); why.push([c.detourMin <= 15 ? 'ok' : 'warn', `About ${Math.round(c.detourMin)} min drive in from your route (truck-routed)`]); }
+      if (c.detourMin != null) { s += 15 * Math.max(0, 1 - c.detourMin / 30); why.push(c.critOnWayIn == null ? ['unk', `About ${Math.round(c.detourMin)} min drive in. Clearances on the way in are unknown (backup router)`] : [c.detourMin <= 15 ? 'ok' : 'warn', `About ${Math.round(c.detourMin)} min drive in from your route (truck-routed)`]); }
       else { s += 12 * Math.max(0, 1 - c.offMi / 15); why.push(['unk', c.offMi < 0.3 ? 'Right by your route (drive-in time not checked)' : `${c.offMi.toFixed(1)} mi from your route in a straight line (drive-in time not checked)`]); }
       if (c.wxLevel === 0) { s += 15; why.push(['ok', 'No weather flag where you turn off']); }
       else if (c.wxLevel === 1) { s += 6; why.push(['warn', 'Weather caution near there: ' + (c.wxNote || '')]); }
