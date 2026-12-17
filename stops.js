@@ -34,6 +34,8 @@
     const ev = C.stopEvidence(r, ctx.report), d = ctx.detour, am = r.amen || [];
     let wx = null;
     if (ctx.today && ctx.wxRows && ctx.wxRows.length) wx = ctx.wxRows.reduce((m, x) => Math.abs(x.p.idx - r.routeIdx) < Math.abs(m.p.idx - r.routeIdx) ? x : m);
+    // A weather alert in effect at this place when you arrive: Extreme rules the place out, Severe is a caution. ctx.alert: {event, severity} | null
+    if (ctx.today && ctx.alert) { const l = ctx.alert.severity === 'Extreme' ? 2 : 1; if (!wx || l >= wx.level) wx = { level: l, notes: [ctx.alert.event + ' in effect there'] }; }
     return { id: r.id, r, future: !ctx.today, fitState: ev.fit.state, fitNote: ev.fit.note, live: ev.live, offMi: r.offMi,
       detourMin: d && d.min != null ? d.min : null, critOnWayIn: d && d.min != null ? d.crit : null,
       wxLevel: wx ? wx.level : null, wxNote: wx ? wx.notes.join(', ') : '',
@@ -54,13 +56,54 @@
     return { sure: sure.slice(0, 4), unknownCount: before.length - sure.length, any: before.length > 0 };
   }
 
-  // Stop sooner: look at the next two hours instead of the usual hours ahead.
-  const SOONER = [{ h: 0.5, lo: 0, hi: 0.75 }, { h: 1, lo: 0.75, hi: 1.25 }, { h: 1.5, lo: 1.25, hi: 1.75 }, { h: 2, lo: 1.75, hi: 2.25 }];
+  // Stop sooner: look at the next two hours instead of the usual hours ahead. The last band ends at 2 h exactly: nothing past it.
+  const SOONER = [{ h: 0.5, lo: 0, hi: 0.75 }, { h: 1, lo: 0.75, hi: 1.25 }, { h: 1.5, lo: 1.25, hi: 1.75 }, { h: 2, lo: 1.75, hi: 2 }];
   const bandLabel = h => h < 1 ? Math.round(h * 60) + ' min' : Number.isInteger(h) ? h + ' h' : Math.floor(h) + ' h ' + Math.round((h % 1) * 60) + ' m';
+
+  // What was really checked. checks: {name: 'ok' | 'loading' | 'off' | 'failed' | 'partial' | 'unknown'}. Only 'ok' counts as checked.
+  // "off" means the service is not set up; "partial" means some of the route could not be checked.
+  function checkSummary(checks) {
+    const by = st => Object.keys(checks).filter(k => checks[k] === st);
+    const ok = by('ok'), loading = by('loading'), parts = [];
+    if (ok.length) parts.push('Checked: ' + ok.join(', ') + '.');
+    if (loading.length) parts.push('Still loading: ' + loading.join(', ') + '.');
+    if (by('partial').length) parts.push('Only partly checked: ' + by('partial').join(', ') + '.');
+    if (by('failed').length) parts.push('FAILED, not checked: ' + by('failed').join(', ') + '.');
+    if (by('off').length) parts.push('Not set up, not checked: ' + by('off').join(', ') + '.');
+    if (by('unknown').length) parts.push('Unknown: ' + by('unknown').join(', ') + '.');
+    return { all: ok.length > 0 && ok.length === Object.keys(checks).length, loading, text: parts.join(' ') };
+  }
+
+  // Hours ahead are only true for where you are now. Recalculate them from the current route position and drop places already passed.
+  // Each place also moves to the tab that matches its new distance. A place now closer than the first tab stays in the first tab
+  // until the next search, so the stop you are heading for does not vanish as you approach it.
+  function ahead(results, time, si, pace, bands) {
+    return results.filter(r => r.routeIdx > si).map(r => {
+      r.hrs = (time[r.routeIdx] - time[si]) * pace / 3600;
+      if (bands && bands.length) { const b = bands.find(x => r.hrs >= x.lo && r.hrs < x.hi); r.band = b ? b.h : r.hrs < bands[0].lo ? bands[0].h : bands[bands.length - 1].h; }
+      return r;
+    });
+  }
+
+  // Where you are on the route. A plain "nearest point" can jump to the wrong pass when a route doubles back or runs beside itself,
+  // so first look only near the last known position (a little behind, up to aheadM in front). Fall back to the whole route when that fails.
+  // Returns {index, meters, off: true when more than 5 km from the route}
+  function progress(coords, dist, here, last, aheadM = 15000) {
+    if (last != null && last >= 0 && last < coords.length) {
+      let a = last, z = last;
+      while (a > 0 && dist[last] - dist[a - 1] <= 500) a--;
+      while (z < coords.length - 1 && dist[z + 1] - dist[last] <= aheadM) z++;
+      const n = C.nearestIndex(coords, here, a, z);
+      if (n.meters <= 1500) return { index: n.index, meters: n.meters, off: false };
+    }
+    const g = C.nearestIndex(coords, here);
+    return { index: g.index, meters: g.meters, off: g.meters >= 5000 };
+  }
 
   // The driving dashboard: four plain answers built from what the other features know.
   // d: {leftH, leftMi, arriveText, fuel: null | {setup:false} | {level:false} | {toReserveMi, reach:bool, byText}, concern: {text, tag, l}|null, loading: [..],
-  //     stop: null | {state:'searching'|'none'} | {num, name, aheadText, arriveText, sunMin, confirmed}}
+  //     checks: {weather, alerts, traffic, restrictions}, when: 'Tonight' or the stay date,
+  //     stop: null | {state:'searching'|'empty'|'none'|'failed'|'stale'|'near'} | {num, name, aheadText, arriveText, sunMin, confirmed}}
   function dashboard(d) {
     const rows = [];
     rows.push({ k: 'drive', label: 'Left to drive', big: C.fmtHrs(d.leftH), small: Math.round(d.leftMi) + ' mi · arrive ' + d.arriveText, tone: 'ink' });
@@ -69,19 +112,26 @@
       : f.level === false ? { k: 'fuel', label: 'Fuel', big: 'Tank level?', small: 'Tap Find fuel and enter your tank level', tone: 'unk' }
       : f.reach ? { k: 'fuel', label: 'Fuel range to reserve', big: Math.round(f.toReserveMi) + ' mi', small: 'Enough to reach the destination above your reserve', tone: 'ok' }
       : { k: 'fuel', label: 'Fuel range to reserve', big: Math.round(f.toReserveMi) + ' mi', small: 'Fill up by about ' + f.byText, tone: f.toReserveMi < 50 ? 'bad' : 'warn' });
-    const c = d.concern;
-    rows.push(c ? { k: 'concern', label: 'Next concern', big: c.tag, small: c.text, tone: c.l === 2 ? 'bad' : 'warn' }
-      : d.loading && d.loading.length ? { k: 'concern', label: 'Next concern', big: 'Checking...', small: 'Still loading: ' + d.loading.join(', '), tone: 'unk' }
-      : { k: 'concern', label: 'Next concern', big: 'Nothing flagged', small: 'Weather, traffic and restrictions checked. Not a guarantee', tone: 'ok' });
-    const s = d.stop;
-    rows.push(!s || s.state === 'searching' ? { k: 'stop', label: 'Tonight', big: 'Searching...', small: 'Looking for places that fit', tone: 'unk' }
-      : s.state === 'none' ? { k: 'stop', label: 'Tonight', big: 'No pick yet', small: 'Nothing passed the checks. Open Camps or tap Stop sooner', tone: 'warn' }
-      : { k: 'stop', label: s.confirmed ? 'Tonight: best stop' : 'Tonight: possible stop (not confirmed)', big: '#' + s.num + ' ' + s.name,
+    const c = d.concern, ck = checkSummary(d.checks || {});
+    rows.push(c ? { k: 'concern', label: 'Next concern', big: c.tag, small: c.text + (ck.all ? '' : '. ' + ck.text), tone: c.l === 2 ? 'bad' : 'warn' }
+      : ck.loading.length ? { k: 'concern', label: 'Next concern', big: 'Checking...', small: ck.text, tone: 'unk' }
+      : ck.all ? { k: 'concern', label: 'Next concern', big: 'Nothing flagged', small: ck.text + ' Not a guarantee', tone: 'ok' }
+      : { k: 'concern', label: 'Next concern', big: 'Partly checked', small: 'Nothing flagged in what was checked. ' + ck.text, tone: 'unk' });
+    const s = d.stop || { state: 'searching' }, when = d.when || 'Tonight';
+    const msg = { searching: ['Searching...', 'Looking for places that fit', 'unk'],
+      empty: ['Nothing found', 'No campgrounds found ahead in this stretch. Tap Stop sooner, or widen the search in Settings', 'warn'],
+      none: ['No pick', 'Places were found but none passed the checks. Open Camps to see why', 'warn'],
+      failed: ['Search failed', 'The campground search did not finish. Open Camps and tap Refresh', 'bad'],
+      idle: ['Not searched', 'Open Camps and tap Refresh to look for places', 'unk'],
+      stale: ['Plan again', 'The rig or trip changed after this route was planned', 'warn'],
+      near: ['Almost there', 'The destination is closer than the hours you look ahead', 'ink'] }[s.state];
+    rows.push(msg ? { k: 'stop', label: when, big: msg[0], small: msg[1], tone: msg[2] }
+      : { k: 'stop', label: when + (s.confirmed ? ': best stop' : ': possible stop (not confirmed)'), big: '#' + s.num + ' ' + s.name,
           small: s.aheadText + ' · ' + s.arriveText + (s.sunMin == null ? '' : s.sunMin >= 0 ? ' · ' + C.fmtMin(s.sunMin) + ' before sunset' : ' · ' + C.fmtMin(-s.sunMin) + ' AFTER sunset'),
           tone: !s.confirmed ? 'unk' : s.sunMin != null && s.sunMin < 0 ? 'warn' : 'ok' });
     return rows;
   }
 
-  const api = { dashboard, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
+  const api = { dashboard, checkSummary, ahead, progress, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVStops = api;
 })(this);

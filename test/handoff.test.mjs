@@ -69,6 +69,8 @@ test('stops to fuel plan: only reachable stops, off-route miles count, confidenc
 });
 test('stop sooner: bands cover the next two hours with no gap or overlap', () => {
   const b = ST.SOONER; assert.equal(b[0].lo, 0);
+  assert.equal(b[b.length - 1].hi, 2, 'nothing past 2 hours');
+  assert.equal(C.placePoint([[-105, 39], [-104, 39]], [0, 7800], { a: 0, b: 1 }, 0, b, 1, 39, -104), null, '2 h 10 m ahead is not a Stop sooner result');
   for (let i = 1; i < b.length; i++) assert.equal(b[i].lo, b[i - 1].hi);
   assert.deepEqual(b.map(x => ST.bandLabel(x.h)), ['30 min', '1 h', '1 h 30 m', '2 h']);
 });
@@ -79,12 +81,71 @@ test('dashboard: unknown never reads as good, and each row follows its source', 
   assert.equal(row({}, 'fuel').tone, 'unk'); assert.equal(row({ fuel: { level: false } }, 'fuel').tone, 'unk');
   assert.equal(row({ fuel: { toReserveMi: 40, reach: false, byText: '2:10 PM' } }, 'fuel').tone, 'bad');
   assert.equal(row({ fuel: { toReserveMi: 300, reach: true } }, 'fuel').tone, 'ok');
-  assert.equal(row({ loading: ['weather'] }, 'concern').tone, 'unk', 'still loading is not "nothing flagged"');
-  assert.equal(row({ loading: [] }, 'concern').big, 'Nothing flagged');
+  const ok = { weather: 'ok', 'weather alerts': 'ok', traffic: 'ok', restrictions: 'ok' };
+  assert.equal(row({ checks: { ...ok, weather: 'loading' } }, 'concern').tone, 'unk', 'still loading is not "nothing flagged"');
+  assert.equal(row({ checks: ok }, 'concern').big, 'Nothing flagged');
   assert.equal(row({ concern: { text: 'I-70 closed', tag: 'Road closed', l: 2 } }, 'concern').tone, 'bad');
   assert.equal(row({}, 'stop').big, 'Searching...'); assert.equal(row({ stop: { state: 'none' } }, 'stop').tone, 'warn');
+  for (const [st, big] of [['empty', 'Nothing found'], ['none', 'No pick'], ['failed', 'Search failed'], ['stale', 'Plan again'], ['near', 'Almost there'], ['idle', 'Not searched']])
+    assert.equal(row({ stop: { state: st } }, 'stop').big, big, 'a finished search never reads as Searching');
   const s = { num: 1, name: 'Pine', aheadText: '3 h 00 m ahead', arriveText: '~4:30 PM at the turn-off', sunMin: 90 };
   assert.equal(row({ stop: { ...s, confirmed: false } }, 'stop').tone, 'unk'); assert.match(row({ stop: { ...s, confirmed: false } }, 'stop').label, /not confirmed/);
   assert.equal(row({ stop: { ...s, confirmed: true } }, 'stop').tone, 'ok');
   assert.match(row({ stop: { ...s, confirmed: true, sunMin: -20 } }, 'stop').small, /AFTER sunset/);
+});
+
+test('dashboard: every check is named for what it really did (third review, bug 1)', () => {
+  const base = { leftH: 4, leftMi: 240, arriveText: '~4 PM' };
+  const con = c => ST.dashboard({ ...base, checks: c }).find(r => r.k === 'concern');
+  const ok = { weather: 'ok', 'weather alerts': 'ok', traffic: 'ok', restrictions: 'ok' };
+  for (const st of ['off', 'failed', 'partial', 'unknown']) {
+    const r = con({ ...ok, traffic: st });
+    assert.notEqual(r.tone, 'ok', st + ' traffic is not all clear'); assert.equal(r.big, 'Partly checked');
+    assert.doesNotMatch(r.small, /Checked: [^.]*traffic/, 'traffic is never listed as checked when it is ' + st);
+  }
+  assert.match(con({ ...ok, traffic: 'off' }).small, /Not set up, not checked: traffic/);
+  assert.match(con({ ...ok, traffic: 'failed' }).small, /FAILED, not checked: traffic/);
+  assert.equal(con({}).tone, 'unk', 'no checks at all is not all clear');
+  const flagged = ST.dashboard({ ...base, checks: { ...ok, traffic: 'failed' }, concern: { text: 'Gusts 45 mph', tag: 'Caution', l: 1 } }).find(r => r.k === 'concern');
+  assert.match(flagged.small, /FAILED, not checked: traffic/, 'a flagged concern still says what was not checked');
+});
+test('dashboard: a later stay date is not called Tonight (bug 3)', () => {
+  const d = { leftH: 4, leftMi: 240, arriveText: '~4 PM', when: 'Sat, Dec 19', stop: { num: 1, name: 'Pine', aheadText: '3 h ahead', arriveText: 'arrival depends on when you leave', sunMin: null, confirmed: true } };
+  const r = ST.dashboard(d).find(x => x.k === 'stop');
+  assert.equal(r.label, 'Sat, Dec 19: best stop'); assert.doesNotMatch(r.label, /Tonight/);
+  assert.match(ST.dashboard({ ...d, when: undefined }).find(x => x.k === 'stop').label, /^Tonight/);
+});
+test('hours ahead follow your position, and passed campgrounds drop out (bug 2)', () => {
+  const time = Array.from({ length: 11 }, (_, i) => i * 1800);   // 30 minutes per index
+  const rs = [{ id: 'a', routeIdx: 2, hrs: 1 }, { id: 'b', routeIdx: 6, hrs: 3 }, { id: 'c', routeIdx: 8, hrs: 4 }];
+  const out = ST.ahead(rs, time, 4, 1);
+  assert.deepEqual(out.map(r => [r.id, r.hrs]), [['b', 1], ['c', 2]], 'a is behind you; b and c are 2 hours closer');
+  assert.deepEqual(ST.ahead(out, time, 6, 1.1).map(r => r.id), ['c'], 'a place you are passing right now is gone');
+  assert.ok(Math.abs(ST.ahead(out, time, 6, 1.1)[0].hrs - 1.1) < 1e-9, 'pace still applies');
+  const bands = [{ h: 3, lo: 2.5, hi: 3.5 }, { h: 4, lo: 3.5, hi: 4.5 }];
+  const b = ST.ahead([{ id: 'p', routeIdx: 8, hrs: 4, band: 4 }, { id: 'q', routeIdx: 4, hrs: 2, band: 3 }], time, 2, 1, bands);
+  assert.deepEqual(b.map(r => [r.id, r.band]), [['p', 3], ['q', 3]], 'p moved to the 3 h tab; q is closer than the first tab and stays listed there');
+});
+test('route progress does not jump to the wrong pass on an out-and-back route', () => {
+  // East 40 km along one road, then back west on the same road.
+  const coords = [], dist = [];
+  for (let i = 0; i <= 40; i++) coords.push([-105 + i * 0.0116, 39]);
+  for (let i = 39; i >= 0; i--) coords.push([-105 + i * 0.0116, 39.0001]);
+  coords.forEach((c, i) => dist.push(i ? dist[i - 1] + C.hav(coords[i - 1], c) : 0));
+  const here = [-105 + 10 * 0.0116, 39.0001];   // nearer the return leg (index 70), but you are outbound at index 9
+  assert.equal(C.nearestIndex(coords, here).index, 70, 'plain nearest point picks the wrong pass');
+  assert.equal(ST.progress(coords, dist, here, 9).index, 10);
+  assert.equal(ST.progress(coords, dist, here, 69).index, 70, 'on the way back it follows the return leg');
+  assert.equal(ST.progress(coords, dist, here, null).index, 70, 'with no history it can only use the nearest point');
+  assert.equal(ST.progress(coords, dist, [-105 + 30 * 0.0116, 39], 9).index, 30, 'far from the last position (GPS gap): falls back to the whole route');
+  assert.equal(ST.progress(coords, dist, [-105, 40], 9).off, true);
+});
+test('weather alert at the campground feeds the recommendation', () => {
+  const r = { id: 'x', name: 'Pine', routeIdx: 5, offMi: 1, fit: { state: 'fits', note: 'ok' }, live: true, amen: [] };
+  const ctx = { report: null, detour: { min: 5, crit: 0 }, wxRows: [{ p: { idx: 5 }, level: 0, notes: [] }], sun: null, today: true };
+  assert.equal(C.rankStops([ST.candidate(r, ctx)]).length, 1);
+  assert.equal(C.rankStops([ST.candidate(r, { ...ctx, alert: { event: 'Tornado Warning', severity: 'Extreme' } })]).length, 0, 'Extreme alert rules it out');
+  const sev = C.rankStops([ST.candidate(r, { ...ctx, alert: { event: 'High Wind Warning', severity: 'Severe' } })]);
+  assert.equal(sev.length, 1); assert.ok(sev[0].why.some(w => w[0] === 'warn' && /High Wind Warning/.test(w[1])));
+  assert.equal(ST.candidate(r, { ...ctx, today: false, alert: { event: 'Tornado Warning', severity: 'Extreme' } }).wxLevel, null, 'a later date has no weather claim');
 });

@@ -25,7 +25,7 @@ let searchVersion = 0;               // only the newest search may publish resul
 function invalidateStops() {
   searchVersion++;
   reports = Object.create(null);     // late answers from an older search land in the retired object
-  results = [];
+  results = []; searchState = 'idle';
   $('best').innerHTML = '';
   $('refresh').disabled = false;
 }
@@ -109,9 +109,13 @@ function drawMe() {
 function startIndex() {
   if (!route) return 0;
   if (!here) return 0;
-  const n = C.nearestIndex(route.coords, here);
-  return n.meters < 5000 ? n.index : (route._offRoute = n.meters, 0);
+  // Follow progress from the last known position so a route that doubles back cannot jump to the wrong pass.
+  if (prog.route !== route) prog = { route, i: null };
+  const n = ST.progress(route.coords, route.dist, here, prog.i);
+  if (n.off) { route._offRoute = n.meters; return 0; }
+  prog.i = n.index; return n.index;
 }
+let prog = { route: null, i: null };
 
 function drawBands(si) {
   lyr.bands.clearLayers();
@@ -192,6 +196,12 @@ function showView(v) {
 function goMap() { if (isPhone()) { showView('map'); window.scrollTo({ top: 0 }); } else $('mapWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
 $('secnav').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) showView(b.dataset.v); });
 let wxRows = null, trafficOut = null, tripOpen = false;
+// What each check really did, for the dashboard: 'loading' | 'ok' | 'failed' | 'partial' | 'off'. Only 'ok' is ever shown as checked.
+let svc = { weather: 'loading', alerts: 'loading', traffic: 'loading' };
+let alertAreas = [];   // weather alerts with a map area: {event, severity, t0, t1, geoms, i0, i1 (route indexes you are inside it, or null)}
+let searchState = 'idle';   // 'searching' | 'done' | 'failed' | 'stale' | 'near'
+const hrsAt = (idx, si) => Math.max(0, (route.time[idx] - route.time[si]) * pace() / 3600);
+const checksNow = () => ({ weather: svc.weather, 'weather alerts': svc.alerts, traffic: svc.traffic, restrictions: /^HERE/.test(route.source || '') && !routeStale() ? 'ok' : 'unknown' });
 // Merge neighbouring forecast points that carry the same flag into one stretch.
 function wxStretches(rows) {
   const out = [];
@@ -202,23 +212,26 @@ function wxStretches(rows) {
   }
   return out;
 }
-let nowTop = null, nowWait = [], bestTop = null;
+let nowTop = null, bestTop = null;
 function renderNow() {
   if (!route) { $('now').hidden = true; return; }
   const it = [];
   if (!/^HERE/.test(route.source || '')) it.push({ l: 1, hrs: -1, text: 'Clearances unknown: routed by the backup router', v: 'roads', tag: 'Unknown' });
   else { const c = noticeList().filter(isCrit).length; if (c) it.push({ l: 2, hrs: -1, text: `${c} restriction${c > 1 ? 's' : ''} the route could not avoid`, v: 'roads', tag: 'Could not avoid' }); }
-  for (const s of wxStretches(wxRows || [])) if (s.level) it.push({ l: s.level, hrs: s.a.p.hrs, text: `${etaText(s.a.p.hrs)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather', tag: s.level === 2 ? 'Stop and wait' : 'Caution' });
-  for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads', tag: o.closed ? 'Road closed' : o.mag >= 3 ? 'Major delay' : 'Moderate delay' });
+  // Times are worked out from where you are now, and anything already behind you is dropped.
+  const si = startIndex();
+  for (const s of wxStretches(wxRows || [])) if (s.level && s.b.p.idx >= si) { const h = hrsAt(s.a.p.idx, si); it.push({ l: s.level, hrs: h, text: `${etaText(h)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather', tag: s.level === 2 ? 'Stop and wait' : 'Caution' }); }
+  for (const a of alertAreas) if (a.i0 != null && a.i1 >= si) { const h = hrsAt(a.i0, si), l = /^(Extreme|Severe)$/.test(a.severity) ? 2 : 1; it.push({ l, hrs: h, text: `${etaText(h)}: ${a.event} in effect on your route`, v: 'weather', tag: 'Weather alert' }); }
+  for (const o of trafficOut || []) if (o.mag >= 2 && o.idx >= si) { const h = hrsAt(o.idx, si); it.push({ l: o.mag >= 3 ? 2 : 1, hrs: h, text: `${etaText(h)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads', tag: o.closed ? 'Road closed' : o.mag >= 3 ? 'Major delay' : 'Moderate delay' }); }
   it.sort((x, y) => y.l - x.l || x.hrs - y.hrs);
   nowTop = it[0] || null;
-  const wait = [wxRows ? '' : 'weather', trafficOut ? '' : (helperOn() && P.helper.caps.tomtom ? 'traffic' : '')].filter(Boolean);
+  const ck = ST.checkSummary(checksNow());
   $('now').hidden = false;
   $('now').innerHTML = '<h2>What\'s ahead</h2>' + (it.length
     ? it.slice(0, 3).map(x => `<button type="button" class="h l${x.l}" data-v="${x.v}"><span>${esc(x.text)}</span><i>${x.tag} ›</i></button>`).join('') + (it.length > 3 ? `<p class="note">Plus ${it.length - 3} more flagged. See Weather and Route.</p>` : '')
-    : `<button type="button" class="h l0" data-v="weather"><span>Nothing flagged in weather, traffic or route restrictions.</span><i>Not a guarantee ›</i></button>`) +
-    (wait.length ? `<p class="note">Still loading: ${wait.join(', ')}.</p>` : '');
-  nowWait = wait; renderDrive();
+    : `<button type="button" class="h l0" data-v="weather"><span>${ck.all ? 'Nothing flagged.' : ck.loading.length ? 'Nothing flagged so far.' : 'Nothing flagged in what was checked.'}</span><i>Not a guarantee ›</i></button>`) +
+    `<p class="note${ck.all || ck.loading.length ? '' : ' err'}">${esc(ck.text)}</p>`;
+  renderDrive();
 }
 $('now').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) { showView(b.dataset.v); $('secnav').scrollIntoView({ block: 'start', behavior: 'smooth' }); } });
 $('tripEdit').addEventListener('click', () => { tripOpen = !tripOpen; $('tripForm').hidden = !tripOpen; $('tripCard').classList.toggle('done', !tripOpen); $('tripEdit').textContent = tripOpen ? 'Close' : 'Edit'; });
@@ -325,13 +338,14 @@ async function searchCamps() {
   if (!route) return;
   invalidateStops();
   const version = searchVersion;
+  searchState = 'searching';
   renderList();
-  if (routeStale()) { summary(); busy(''); return; }
+  if (routeStale()) { searchState = 'stale'; summary(); busy(''); renderDrive(); return; }
   const si = startIndex();
   const bands = bandsNow();
   const win = C.windowIndices(route.time, si, bands, pace());
   drawBands(si); summary();
-  if (win.b <= win.a) { status(sooner ? 'You are almost at the destination. Nothing further to look ahead at.' : 'You are within ' + hoursList()[0] + ' hours of the destination. Nothing further to look ahead at.'); results = []; renderList(); return; }
+  if (win.b <= win.a) { status(sooner ? 'You are almost at the destination. Nothing further to look ahead at.' : 'You are within ' + hoursList()[0] + ' hours of the destination. Nothing further to look ahead at.'); results = []; searchState = 'near'; renderList(); return; }
   const pts = C.sample(route.coords, win.a, win.b, 3000);
   const miles = Math.round((route.dist[win.b] - route.dist[win.a]) / C.MI);
   status('Looking for campgrounds along ' + miles + ' miles of route...');
@@ -358,8 +372,9 @@ async function searchCamps() {
     if (liveErr) status(`Found ${results.length} places. Live availability check FAILED (${liveErr}), so open sites are unknown, not sold out. Updated ${at}.`, true);
     else status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} reporting an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
     if (!curBand || !bands.some(b => b.h === curBand)) curBand = bands[0].h;
+    searchState = 'done';
     renderList();
-  } catch (e) { if (version !== searchVersion) return; status(e.message, true); $('list').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+  } catch (e) { if (version !== searchVersion) return; searchState = 'failed'; renderDrive(); status(e.message, true); $('list').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
   finally { if (version === searchVersion) { $('refresh').disabled = false; busy(''); } }
 }
 
@@ -575,7 +590,7 @@ async function routeWeather() {
     const worst = rows.reduce((a, b) => b.level > a.level ? b : a, rows[0] || { level: 0, notes: [] });
     const head = worst.level === 2 ? `<p class="big bad">Stop-and-wait weather around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>`
       : worst.level === 1 ? `<p class="big warn">Use caution around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>` : '<p class="big ok">No wind, snow or ice flags on this route.</p>';
-    wxRows = rows; renderNow(); renderList();
+    wxRows = rows; svc.weather = 'ok'; renderNow(); renderList();
     const flagged = wxStretches(rows).filter(s => s.level);
     const span = s => s.n > 1 ? `${etaText(s.a.p.hrs)} to ${etaText(s.b.p.hrs)}` : etaText(s.a.p.hrs);
     $('wxBody').innerHTML = head + (flagged.length ? '<div class="rows">' + flagged.map(s => `<div class="r"><div class="t">${etaText(s.a.p.hrs)}<small>mile ${Math.round(s.a.mi)}${s.n > 1 ? ' to ' + Math.round(s.b.mi) : ''}</small></div>
@@ -588,7 +603,7 @@ async function routeWeather() {
     drawHazards(rows);
     futureWx(pts).catch(e => { $('futNote').textContent = 'Forecast map failed: ' + e.message; });
     await routeAlerts(pts, rows);
-  } catch (e) { $('wxBody').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+  } catch (e) { if (forecastRoute === route) { svc.weather = 'failed'; if (svc.alerts === 'loading') svc.alerts = 'failed'; renderNow(); $('wxBody').innerHTML = `<p class="note err">${esc(e.message)}</p>`; } }
   finally { wxBusy = false; if (forecastRoute !== route) routeWeather(); }
 }
 
@@ -619,21 +634,25 @@ async function zoneGeom(url) {
 }
 
 async function routeAlerts(pts, rows) {
+  const alertRoute = route;
   lyr.alerts.clearLayers();
+  let asked = 0, failed = 0;
   const step = Math.max(1, Math.ceil(pts.length / 8));   // NWS asks for gentle use
   const seen = new Map();
   for (let n = 0; n < pts.length; n += step) {
     const c = route.coords[pts[n].idx];
+    asked++;
     try {
       const r = await fetch(NWS + c[1].toFixed(4) + ',' + c[0].toFixed(4), { headers: { Accept: 'application/geo+json' } });
-      if (!r.ok) continue;
+      if (!r.ok) { failed++; continue; }
       for (const f of (await r.json()).features || []) if (!seen.has(f.properties.id)) seen.set(f.properties.id, f);
-    } catch { /* one failed point should not hide the rest */ }
+    } catch { failed++; /* one failed point should not hide the rest, but it is counted */ }
   }
   const sevCol = { Extreme: '#b3261e', Severe: '#b3261e', Moderate: '#8a5a00', Minor: '#c9a400' };
-  const NWS = '#1f2937';   // NWS areas always have a dark dashed edge; only the fill shows severity
+  const EDGE = '#1f2937';   // NWS areas always have a dark dashed edge; only the fill shows severity
+  if (alertRoute !== route) return;   // alerts for the old route must not be shown on the new one
   const now = Date.now();
-  const out = [];
+  const out = [], areas = [];
   let zoneFetches = 0;
   for (const f of seen.values()) {
     const a = f.properties;
@@ -646,18 +665,23 @@ async function routeAlerts(pts, rows) {
     const pop = `<b>${esc(a.event)}</b><br>${esc(a.headline || '')}<br>In effect ${esc(win)}<br>` +
       (hits.length ? `<b>You are inside it about ${etaText(hits[0].p.hrs)}</b>` : 'Not active where you will be when you pass') +
       (a.instruction ? `<br><span style="font-size:12px">${esc(a.instruction.slice(0, 300))}</span>` : '');
-    geoms.forEach(g => L.geoJSON(g, { pane: 'p-area', style: { color: NWS, weight: 2, dashArray: '10 8', fillColor: color, fillOpacity: a.severity === 'Extreme' ? .3 : .15 } }).bindPopup(pop).addTo(lyr.alerts));
+    geoms.forEach(g => L.geoJSON(g, { pane: 'p-area', style: { color: EDGE, weight: 2, dashArray: '10 8', fillColor: color, fillOpacity: a.severity === 'Extreme' ? .3 : .15 } }).bindPopup(pop).addTo(lyr.alerts));
     if (hits.length) {
       const i0 = hits[0].p.idx, i1 = hits[hits.length - 1].p.idx;
       const seg = route.coords.slice(Math.max(0, i0 - 20), Math.min(route.coords.length, i1 + 21)).map(ll);
-      L.polyline(seg, { color: NWS, weight: 5, dashArray: '10 8', opacity: 1, pane: 'p-nws' }).bindPopup(pop)
+      L.polyline(seg, { color: EDGE, weight: 5, dashArray: '10 8', opacity: 1, pane: 'p-nws' }).bindPopup(pop)
         .bindTooltip(`${etaText(hits[0].p.hrs)} · ${esc(a.event)}`, { permanent: true, direction: 'bottom', className: 'hz' }).addTo(lyr.alerts);
     }
     out.push({ a, hits, win, color, hasArea: geoms.length > 0 });
+    areas.push({ event: a.event, severity: a.severity, t0, t1, geoms, i0: hits.length ? hits[0].p.idx : null, i1: hits.length ? hits[hits.length - 1].p.idx : null });
   }
+  if (alertRoute !== route) return;
+  alertAreas = areas; svc.alerts = !asked || failed === asked ? 'failed' : failed ? 'partial' : 'ok';
   out.sort((x, y) => (y.hits.length > 0) - (x.hits.length > 0));
   $('wxAlerts').innerHTML = out.map(o => `<div class="alert" style="border-color:${o.color}"><b>${esc(o.a.event)}</b>${esc(o.a.headline || '')}<br>
-    <span class="note">${o.hits.length ? `<b>You drive through it about ${etaText(o.hits[0].p.hrs)}.</b> ` : 'Near your route, not active where you will be. '}In effect ${esc(o.win)}. ${o.hasArea ? '' : 'No map area published. '}${esc(o.a.areaDesc || '')}</span></div>`).join('');
+    <span class="note">${o.hits.length ? `<b>You drive through it about ${etaText(o.hits[0].p.hrs)}.</b> ` : 'Near your route, not active where you will be. '}In effect ${esc(o.win)}. ${o.hasArea ? '' : 'No map area published. '}${esc(o.a.areaDesc || '')}</span></div>`).join('') +
+    (svc.alerts === 'ok' ? '' : `<p class="note err">Weather alerts ${svc.alerts === 'partial' ? 'could only be partly checked' : 'could not be checked'} (weather.gov did not answer). No alert shown here does not mean no alert.</p>`);
+  renderNow(); renderList();
 }
 
 // Radar loop: RainViewer's past frames (10 min apart, last 2 h). The free API allows
@@ -744,7 +768,8 @@ $('trafficBtn').addEventListener('click', () => {
 async function routeTraffic() {
   lyr.traffic.clearLayers();
   if (!route) return;
-  if (!(helperOn() && P.helper.caps.tomtom)) { $('traffic').innerHTML = '<p class="note">Live traffic incidents need a free TomTom key on your helper.</p>'; return; }
+  const trafficRoute = route;
+  if (!(helperOn() && P.helper.caps.tomtom)) { trafficOut = null; svc.traffic = 'off'; renderNow(); $('traffic').innerHTML = '<p class="note">Live traffic incidents need a free TomTom key on your helper.</p>'; return; }
   const si = startIndex();
   const end = C.indexAtTime(route.time, route.time[si] + 8 * 3600 / pace());   // next 8 hours of driving
   const boxes = C.routeBoxes(route.coords, si, end, 50000, 1500).slice(0, 24);
@@ -756,7 +781,8 @@ async function routeTraffic() {
       for (const f of d.incidents || []) if (f.properties && !seen.has(f.properties.id)) seen.set(f.properties.id, f);
     } catch (e) { tFail.push(e.message); }
   }
-  if (tFail.length === boxes.length) { $('traffic').innerHTML = `<p class="note err">Traffic: ${esc(tFail[0])}</p>`; return; }
+  if (trafficRoute !== route) return;   // traffic for the old route must not be shown on the new one
+  if (tFail.length === boxes.length) { trafficOut = null; svc.traffic = 'failed'; renderNow(); $('traffic').innerHTML = `<p class="note err">Traffic: ${esc(tFail[0])}</p>`; return; }
   const out = [];
   for (const f of seen.values()) {
     const g = f.geometry || {}; const pts = g.type === 'Point' ? [g.coordinates] : (g.coordinates || []);
@@ -778,13 +804,14 @@ async function routeTraffic() {
       L.marker(ll(pts[0]), { icon: L.divIcon({ className: 'closed', html: '⛔', iconSize: [26, 26], iconAnchor: [13, 13] }), zIndexOffset: 900 }).bindPopup(pop).addTo(lyr.traffic);
     } else if (pts.length > 1) { L.polyline(pts.map(ll), { color: '#ffffff', weight: tr.w + 4, opacity: 1, pane: 'p-traffic', interactive: false }).addTo(lyr.traffic); L.polyline(pts.map(ll), { color: tr.c, weight: tr.w, opacity: 1, dashArray: tr.dash || null, pane: 'p-traffic' }).bindPopup(pop).addTo(lyr.traffic); }
     else L.circleMarker(ll(pts[0]), { radius: 4 + tr.w / 2, color: '#fff', weight: 2, fillColor: tr.c, fillOpacity: 1, pane: 'p-traffic' }).bindPopup(pop).addTo(lyr.traffic);
-    out.push({ hrs, desc, road, mag: closed ? 4 : m, closed, p });
+    out.push({ hrs, idx: near.index, desc, road, mag: closed ? 4 : m, closed, p });
   }
   out.sort((a, b) => a.hrs - b.hrs);
-  trafficOut = out; renderNow();
+  trafficOut = out; svc.traffic = tFail.length ? 'partial' : 'ok'; renderNow();
   const legend = '<p class="note tleg"><span><i style="background:#111;outline:2px dashed #fff;outline-offset:-4px"></i>Road closed</span><span><i style="background:#7f1d1d;height:8px"></i>Major delay</span><span><i style="background:#c2410c;height:6px"></i>Moderate</span><span><i style="background:#5f6b76;height:4px"></i>Minor</span><span><i class="dot"></i>Unknown delay</span></p>';
   $('traffic').innerHTML = out.length ? legend + out.map(o => `<div class="alert${o.closed ? ' closedrow' : ''}" style="border-color:${o.closed ? 'var(--ink)' : TRAF[o.mag].c}"><b>${o.closed ? '⛔ ROAD CLOSED · ' : ''}${etaText(o.hrs)} · ${esc(o.road || 'On route')} · ${esc(o.desc)}</b>${o.closed ? 'Closed' : TRAF[o.mag].t}${!o.closed && o.p.delayInSeconds ? ', about ' + Math.round(o.p.delayInSeconds / 60) + ' min' : ''}. ${esc(o.p.from || '')}${o.p.to ? ' to ' + esc(o.p.to) : ''}</div>`).join('')
     : '<p class="big ok">No traffic incidents on the next 8 hours of your route.</p>';
+  if (tFail.length) $('traffic').insertAdjacentHTML('afterbegin', `<p class="note err">Traffic could not be checked for ${tFail.length} of ${boxes.length} stretches of the route (${esc(tFail[0])}). Those stretches are unknown, not clear.</p>`);
 }
 
 // ---------- Stops along the route ----------
@@ -1131,7 +1158,12 @@ $('resCard').addEventListener('click', async e => {
   const p = checkDetour(r); renderList(); await p; renderList();
 });
 let autoDin = '';   // one automatic drive-in check per recommended place, so it cannot loop
-const candOf = r => ST.candidate(r, { report: reports[r.id], detour: detours[dkey(r)], wxRows, sun: sunInfo(r), today: stayToday() });
+function alertAt(r) {   // the worst weather alert in effect at this campground when you would arrive
+  if (!stayToday()) return null;
+  const t = arriveMs(r), hit = alertAreas.filter(a => t >= a.t0 && t <= a.t1 && a.geoms.some(g => C.inGeom([r.lon, r.lat], g)));
+  return hit.find(a => a.severity === 'Extreme') || hit[0] || null;
+}
+const candOf = r => ST.candidate(r, { report: reports[r.id], detour: detours[dkey(r)], wxRows, sun: sunInfo(r), today: stayToday(), alert: alertAt(r) });
 let lastShown = [];
 function renderBest() {
   const shown = lastShown, el = $('best'); if (!el) return;
@@ -1178,10 +1210,10 @@ function renderDrive() {
       fuel = { toReserveMi: f.toReserveMi, reach: f.toReserveMi >= leftMi, byText: etaText((route.time[k] - route.time[si]) * pace() / 3600) };
     }
   }
-  let stop = { state: 'searching' };
-  if (bestTop && bestTop.none) stop = { state: 'none' };
-  else if (bestTop) { const r = bestTop.r; stop = { num: r.num, name: r.name, aheadText: C.fmtHrs(r.hrs) + ' ahead', arriveText: arriveText(r), sunMin: bestTop.sunMin, confirmed: bestTop.live === true && bestTop.fitState !== 'unknown' && bestTop.critOnWayIn === 0 }; }
-  const rows = ST.dashboard({ leftH, leftMi, arriveText: '~' + etaText(leftH), fuel, concern: nowTop, loading: nowWait, stop });
+  let stop = { state: ['stale', 'near', 'failed'].includes(searchState) ? searchState : searchState === 'done' ? (results.length ? 'none' : 'empty') : searchState === 'idle' ? 'idle' : 'searching' };
+  if (searchState !== 'done') { /* only a finished search may show a pick */ }
+  else if (bestTop && !bestTop.none) { const r = bestTop.r; stop = { num: r.num, name: r.name, aheadText: C.fmtHrs(r.hrs) + ' ahead', arriveText: arriveText(r), sunMin: bestTop.sunMin, confirmed: bestTop.live === true && bestTop.fitState !== 'unknown' && bestTop.critOnWayIn === 0 }; }
+  const rows = ST.dashboard({ leftH, leftMi, arriveText: '~' + etaText(leftH), fuel, concern: nowTop, checks: checksNow(), when: stayToday() ? 'Tonight' : new Date(stay.start + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }), stop });
   const go = { drive: 'roads', fuel: 'stops', concern: nowTop ? nowTop.v : 'weather', stop: 'camps' };
   el.innerHTML = rows.map(r => `<button type="button" class="dr t-${r.tone}" data-v="${go[r.k]}"><small>${esc(r.label)}</small><b>${esc(r.big)}</b><span>${esc(r.small)}</span></button>`).join('') +
     `<div class="dact"><button type="button" data-v="camps" class="pri">View stop</button><button type="button" data-v="stops">Find fuel</button><button type="button" id="soonerD" aria-pressed="${sooner}">${sooner ? 'Usual hours' : 'Stop sooner'}</button></div>`;
@@ -1256,7 +1288,8 @@ $('follow').addEventListener('click', () => {
     if (document.activeElement !== $('fuelPct')) fuelPlan();   // do not wipe the box while you are typing in it
     if ($('refresh').disabled) return;                          // a search is already running
     // Re-search when you have driven 30+ minutes of route since the last search.
-    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); } else renderList();
+    if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); }
+    else { results = ST.ahead(results, route.time, si, pace(), bandsNow()); renderList(); renderNow(); }   // no network: hours ahead and passed places follow your position
   }, e => status('Location: ' + e.message, true), { enableHighAccuracy: true, maximumAge: 30000 });
   b.setAttribute('aria-pressed', 'true'); b.textContent = 'Following'; status('Following your location. Campgrounds refresh every 30 minutes of driving.');
 });
@@ -1298,7 +1331,7 @@ $('plan').addEventListener('click', async () => {
     if (requestedEnd !== toPt || rigKey(requestedRig) !== rigKey({ ...rig(), hazmat: !!S.hazmat })) throw new Error('Destination or rig changed while routing. Tap Plan route again.');
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now(), rig: Object.assign(rig(), { hazmat: !!S.hazmat }), ends: [a, toPt] });
     store.set('route', route);
-    drawRoute(); lastSearchT = null; curBand = null; tripOpen = false; wxRows = null; trafficOut = null;
+    drawRoute(); lastSearchT = null; curBand = null; tripOpen = false; wxRows = null; trafficOut = null; alertAreas = []; svc = { weather: 'loading', alerts: 'loading', traffic: 'loading' };
     const camps = searchCamps();   // starts its map-server request first so campgrounds are not stuck behind stops
     routeWeather(); renderRoads(); routeTraffic(); routePois(); fuelPrices();
     await camps;
