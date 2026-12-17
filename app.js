@@ -404,7 +404,7 @@ function renderList() {
     return `<button type="button" data-h="${h}" aria-pressed="${h === curBand}">${h} h<small>${n} found, ~${etaText(h)}</small></button>`;
   }).join('');
   const list = shown.filter(r => r.band === curBand);
-  renderBest(shown);
+  lastShown = shown; renderBest();
   $('list').innerHTML = list.length ? list.map(r => {
     const t = r.tags;
     const site = t.website || t['contact:website'] || t.url;
@@ -422,7 +422,7 @@ function renderList() {
     return `<article class="camp" data-id="${esc(r.id)}">
       <h3 data-id="${esc(r.id)}"><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
       <div class="meta"><span class="badge b-${r.fit.state}">${esc(r.fit.note)}</span><span>${esc(r.kind)}</span>
-        <span>${C.fmtHrs(r.hrs)} ahead, ~${etaText(r.hrs)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span>${sunHtml(r)}</div>
+        <span>${C.fmtHrs(r.hrs)} ahead, ~${arriveText(r)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span>${sunHtml(r)}</div>
       ${r.amen.length ? `<div class="meta">${r.amen.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
       <div class="links">${links}</div>
       <div class="din" id="din-${esc(r.id.replace(/\W/g, '_'))}">${dinHtml(r)}</div>
@@ -490,6 +490,7 @@ $('list').addEventListener('click', async e => {
   reports[r.id] = { loading: true }; slot.innerHTML = reportHtml(r, reports[r.id]); b.disabled = true;
   try { reports[r.id] = await P.report(r, stay, rig()); } catch (err) { reports[r.id] = { error: err.message }; }
   slot.innerHTML = reportHtml(r, reports[r.id]); b.disabled = false; b.textContent = 'Recheck sites';
+  renderBest();   // the pick must follow what the site check just found
 });
 
 $('stayDate').value = stay.start;
@@ -1054,9 +1055,21 @@ async function fuelPrices() {
 
 
 // ---------- Arrive before dark, drive-in time, recommended stop ----------
+// Keyed by everything the answer depends on: this route, where you leave it, the rig, the pace. A new route or rig never reuses an old answer.
+const dkey = r => [r.id, route && route.planned, r.routeIdx, rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })), pace()].join('~');
 const detours = {};   // campground id -> {loading} | {error} | {min, mi, crit, caution, source}
+// The one arrival time used everywhere: drive time to the turn-off, plus the drive in once checked,
+// moved to the stay date when you picked a future one.
+function arriveMs(r) {
+  const d = detours[dkey(r)];
+  let t = Date.now() + r.hrs * 3600e3 + (d && d.min ? d.min * 60e3 : 0);
+  const days = Math.round((Date.parse(stay.start + 'T12:00:00') - Date.parse(today() + 'T12:00:00')) / 864e5);
+  if (days > 0) t += days * 864e5;
+  return t;
+}
+const arriveText = r => clock(arriveMs(r)) + (detours[dkey(r)] && detours[dkey(r)].min ? ' at the campground' : ' at the turn-off');
 function sunInfo(r) {
-  const arrive = Date.now() + r.hrs * 3600e3 + (detours[r.id] && detours[r.id].min ? detours[r.id].min * 60e3 : 0);
+  const arrive = arriveMs(r);
   const s = C.sunTimes(r.lat, r.lon, arrive);
   return s ? { set: s.set, min: (s.set - arrive) / 60e3 } : null;
 }
@@ -1069,7 +1082,7 @@ function sunHtml(r) {
     : `<span class="sun">🌅 ${C.fmtMin(s.min)} before sunset (${clock(s.set)})</span>`;
 }
 function dinHtml(r) {
-  const d = detours[r.id], btn = t => `<button type="button" class="chk-din" data-id="${esc(r.id)}">${t}</button>`;
+  const d = detours[dkey(r)], btn = t => `<button type="button" class="chk-din" data-id="${esc(r.id)}">${t}</button>`;
   if (!d) return btn('Check the drive in');
   if (d.loading) return '<span class="note">Routing the drive in for your rig...</span>';
   if (d.error) return `<span class="note err">Drive in: ${esc(d.error)}</span> ${btn('Try again')}`;
@@ -1081,15 +1094,16 @@ function dinHtml(r) {
     `<span class="note">Routed to the mapped campground point, which may not be the entrance gate. Not a guarantee: obey posted signs.</span></div>`;
 }
 async function checkDetour(r) {
-  if (detours[r.id] && (detours[r.id].loading || detours[r.id].min != null)) return;
-  detours[r.id] = { loading: true };
+  const k = dkey(r);   // fixed now, so an answer that arrives after you re-plan lands under the old key and is ignored
+  if (detours[k] && (detours[k].loading || detours[k].min != null)) return;
+  detours[k] = { loading: true };
   try {
     const leg = await getRoute(route.coords[r.routeIdx], [r.lon, r.lat]);
     const ns = (leg.notices || []).filter(n => !IGNORE_NOTICE.test(n.code || ''));
     const crit = ns.filter(isCrit), cau = ns.filter(n => !isCrit(n));
-    detours[r.id] = { min: (leg.summary.duration || leg.time[leg.time.length - 1]) * pace() / 60, mi: (leg.summary.distance || leg.dist[leg.dist.length - 1]) / C.MI,
+    detours[k] = { min: (leg.summary.duration || leg.time[leg.time.length - 1]) * pace() / 60, mi: (leg.summary.distance || leg.dist[leg.dist.length - 1]) / C.MI,
       crit: crit.length, critText: crit.map(noticeText).join('; '), caution: cau.length, cauText: cau.map(noticeText).join('; '), source: leg.source || '' };
-  } catch (e) { detours[r.id] = { error: e.message }; }
+  } catch (e) { detours[k] = { error: e.message }; }
 }
 $('resCard').addEventListener('click', async e => {
   const b = e.target.closest('button.chk-din'); if (!b) return;
@@ -1097,31 +1111,45 @@ $('resCard').addEventListener('click', async e => {
   const p = checkDetour(r); renderList(); await p; renderList();
 });
 let autoDin = '';   // one automatic drive-in check per recommended place, so it cannot loop
+// What we know about an open site that fits. A detailed site check always beats the first search result.
+function liveOf(r) {
+  const d = reports[r.id];
+  if (d && d.counts && !d.loading && !d.error && !d.none) {
+    const k = d.counts;
+    if (k.openFit > 0) return true;
+    if (d.offline || k.unknown > 0 || k.openUnknownFit > 0) return null;   // could not be confirmed either way
+    return false;                                                          // every site checked: none open that fits
+  }
+  return r.live === true ? true : null;
+}
 function candOf(r) {
-  const d = detours[r.id], s = sunInfo(r);
+  const d = detours[dkey(r)], s = sunInfo(r);
   let wx = null;
   if (wxRows && wxRows.length) wx = wxRows.reduce((m, x) => Math.abs(x.p.idx - r.routeIdx) < Math.abs(m.p.idx - r.routeIdx) ? x : m);
   const am = r.amen || [];
-  return { id: r.id, r, fitState: r.fit.state, fitNote: r.fit.note, live: r.live === true ? true : null, offMi: r.offMi,
+  return { id: r.id, r, fitState: r.fit.state, fitNote: r.fit.note, live: liveOf(r), offMi: r.offMi,
     detourMin: d && d.min != null ? d.min : null, critOnWayIn: d && d.min != null ? d.crit : null,
     wxLevel: wx ? wx.level : null, wxNote: wx ? wx.notes.join(', ') : '', hookups: ['Power', 'Water', 'Sewer'].filter(x => am.includes(x)).length, pull: am.includes('Pull-through'), sunMin: s ? s.min : null };
 }
-function renderBest(shown) {
-  const el = $('best'); if (!el) return;
+let lastShown = [];
+function renderBest() {
+  const shown = lastShown, el = $('best'); if (!el) return;
   const ranked = C.rankStops(shown.map(candOf), { duskMin: +S.duskMin || 0 });
-  if (!ranked.length) { el.innerHTML = ''; return; }
+  if (!ranked.length) { el.innerHTML = shown.length ? '<div class="bx"><div class="kick">No recommended stop</div><p class="note" style="margin:4px 0 0">Every place found is known to be too short, confirmed full, has a restriction on the drive in, or sits in stop-and-wait weather. Check the list below, or widen the search in Settings.</p></div>' : ''; return; }
   const top = ranked[0], r = top.r;
-  if (autoDin !== r.id && !detours[r.id]) { autoDin = r.id; checkDetour(r).then(renderList); }
+  if (autoDin !== dkey(r) && !detours[dkey(r)]) { autoDin = dkey(r); checkDetour(r).then(renderList); }
   const proof = top.live === true && top.fitState !== 'unknown';
+  const alt = ranked.slice(1, 3).map((x, i) => `<button type="button" class="alt" data-id="${esc(x.r.id)}"><b>${i + 2}. #${x.r.num} ${esc(x.r.name)}</b><small>${C.fmtHrs(x.r.hrs)} ahead · ${x.live === true ? '✓ open site confirmed' : '? availability unknown'} · ${x.fitState === 'unknown' ? '? length not posted' : esc(x.fitNote || '')}${x.sunMin != null && x.sunMin < 0 ? ' · ! after dark' : ''}</small></button>`).join('');
   el.innerHTML = `<div class="bx"><div class="kick">${proof ? 'Best overnight stop' : 'Best guess for tonight (not confirmed)'}</div>
     <h3><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
-    <div class="meta"><span>${r.band} h tab</span><span>${C.fmtHrs(r.hrs)} ahead, arrive ~${etaText(r.hrs)}</span><span>${esc(r.kind)}</span></div>
+    <div class="meta"><span>${r.band} h tab</span><span>${C.fmtHrs(r.hrs)} ahead, arrive ~${arriveText(r)}</span><span>${esc(r.kind)}</span></div>
     <ul class="why">${top.why.map(w => `<li class="${w[0]}">${esc(w[1])}</li>`).join('')}</ul>
-    <button type="button" id="bestGo" data-id="${esc(r.id)}">Show it in the list</button>
-    <p class="note" style="margin:8px 0 0">Picked from ${ranked.length} place${ranked.length > 1 ? 's' : ''} that are not known to be too short. ✓ confirmed, ! caution, ? unknown. ${ranked[1] ? 'Runner-up: #' + ranked[1].r.num + ' ' + esc(ranked[1].r.name) + '.' : ''}</p></div>`;
+    <button type="button" class="alt go" data-id="${esc(r.id)}">Show it in the list</button>
+    ${alt ? '<p style="margin:10px 0 4px"><b>Backups, in order</b></p>' + alt : ''}
+    <p class="note" style="margin:8px 0 0">Picked from ${ranked.length} place${ranked.length > 1 ? 's' : ''} that passed the checks. Confirmed open sites rank above unknown ones. ✓ confirmed, ! caution, ? unknown.</p></div>`;
 }
 $('best').addEventListener('click', e => {
-  const b = e.target.closest('#bestGo'); if (!b) return;
+  const b = e.target.closest('button.alt'); if (!b) return;
   const r = results.find(x => x.id === b.dataset.id); if (!r) return;
   curBand = r.band; renderList();
   const c = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); c && c.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1144,14 +1172,15 @@ function fuelPlan() {
     const lim = route.dist[si] + f.toReserveMi * C.MI;
     let k = si; while (k < end && route.dist[k + 1] <= lim) k++;
     const hrs = (route.time[k] - route.time[si]) * pace() / 3600;
-    const diesel = pois.filter(p => (p.kind === 'truck' || p.kind === 'fuel') && p.idx >= si).map(p => ({ p, st: (s => s === 'yes' ? true : s === 'no' ? false : p.kind === 'truck' ? true : null)(NEED.diesel.st(p.t || {})) }));   // truck stops sell diesel; plain stations only if listed
-    const before = diesel.filter(x => x.p.idx <= k && x.st !== false).sort((x, y) => y.p.idx - x.p.idx);
-    const sure = before.filter(x => x.st === true).slice(0, 3);
+    const diesel = pois.filter(p => (p.kind === 'truck' || p.kind === 'fuel') && p.idx >= si).map(p => ({ p, st: (s => s === 'yes' ? 'yes' : s === 'no' ? 'no' : p.kind === 'truck' ? 'likely' : 'unknown')(NEED.diesel.st(p.t || {})) }));   // yes = listed in map data, likely = truck stop that does not list it
+    // Reachable means the route miles to its exit plus the miles off the route still fit inside the range to reserve.
+    const before = diesel.filter(x => x.st !== 'no' && route.dist[x.p.idx] + (x.p.off || 0) * C.MI <= lim).sort((x, y) => y.p.idx - x.p.idx);
+    const sure = before.filter(x => x.st !== 'unknown').slice(0, 4);
     body = f.toReserveMi >= leftMi
       ? `<b class="big ok">You can reach the destination above your ${+S.reservePct || 0}% reserve.</b><p class="note">Range to reserve about ${Math.round(f.toReserveMi)} mi, ${Math.round(leftMi)} mi to go. Based on the ${fn.pct}% you entered${fn.atDist < route.dist[si] ? ' and the miles driven since' : ''}.</p>`
       : `<b class="big ${f.toReserveMi < 50 ? 'bad' : 'warn'}">Fill up within ${Math.round(f.toReserveMi)} mi, by about ${etaText(hrs)}.</b>
         <p class="note">That is where you reach your ${+S.reservePct || 0}% reserve (empty about ${Math.round(f.toEmptyMi)} mi). Based on the ${fn.pct}% you entered, ${+S.tankGal} gal and ${+S.mpg} mpg. Wind, hills and speed change this.</p>` +
-        (sure.length ? `<p><b>Last diesel stops before that point:</b></p><div class="rows">${sure.map(x => `<div class="r" data-n="${pois.indexOf(x.p)}"><div class="t"><b>${etaText(x.p.hrs)}</b><small>mile ${Math.round(x.p.mi)}</small></div><div class="m"><b>${esc(x.p.name)}</b><small>${POI[x.p.kind].label}${x.p.off != null && x.p.off >= 0.3 ? ' · ' + x.p.off.toFixed(1) + ' mi off route' : ' · on route'}</small></div></div>`).join('')}</div>`
+        (sure.length ? `<p><b>Last diesel stops before that point:</b></p><div class="rows">${sure.map(x => `<div class="r" data-n="${pois.indexOf(x.p)}"><div class="t"><b>${etaText(x.p.hrs)}</b><small>mile ${Math.round(x.p.mi)}</small></div><div class="m"><b>${esc(x.p.name)}</b><small>${x.st === 'yes' ? '🟢 Diesel listed' : '🟡 Diesel likely, not listed'} · ${POI[x.p.kind].label}${x.p.off != null && x.p.off >= 0.3 ? ' · ' + x.p.off.toFixed(1) + ' mi off route' : ' · on route'}</small></div></div>`).join('')}</div>`
           : before.length ? `<p class="note"><b>No stop with diesel confirmed before that point.</b> ${before.length} fuel stop${before.length > 1 ? 's' : ''} there do not list their fuel types (unknown, not "no diesel"). Check the Stops list.</p>`
           : `<p class="note err"><b>No fuel stop found before that point in the stops loaded so far.</b> Set Stops to "Whole route" or fill up now. Missing map data is possible.</p>`);
   }
@@ -1187,7 +1216,7 @@ $('follow').addEventListener('click', () => {
   watchId = navigator.geolocation.watchPosition(p => {
     here = [p.coords.longitude, p.coords.latitude]; drawMe();
     if (!route) return;
-    const si = startIndex(); drawBands(si); summary();
+    const si = startIndex(); drawBands(si); summary(); fuelPlan();
     // Re-search when you have driven 30+ minutes of route since the last search.
     if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); } else renderList();
   }, e => status('Location: ' + e.message, true), { enableHighAccuracy: true, maximumAge: 30000 });

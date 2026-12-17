@@ -133,7 +133,7 @@
     if (tags.caravans === 'no' || tags.motorhome === 'no') return { state: 'no', note: 'No RVs or trailers' };
     if (tags.backcountry === 'yes' || tags.camp_site === 'backcountry' || tags.camp_site === 'tent') return { state: 'no', note: 'Tent or backcountry only' };
     if (tags.group_only === 'yes') return { state: 'no', note: 'Group sites only' };
-    const keys = ['maxlength:caravan', 'maxlength:trailer', 'maxlength:motorhome', 'maxlength'];
+    const keys = ['maxlength:caravan', 'maxlength:trailer', 'maxlength'];
     for (const k of keys) {
       const f = lenFt(tags[k]);
       if (f) {
@@ -144,6 +144,8 @@
         return { state: 'short', note: `Posted max ${show} ft, under your ${rig.trailerFt} ft` };
       }
     }
+    const mh = lenFt(tags['maxlength:motorhome']);
+    if (mh) return { state: 'unknown', note: `Posted ${Math.round(mh * 10) / 10} ft is for motorhomes. Trailer length unknown: confirm` };
     const hint = tags.tourism === 'caravan_site' ? 'RV park, length not posted' : 'Length not posted';
     return { state: 'unknown', note: hint };
   }
@@ -385,6 +387,8 @@
     for (const c of cands) {
       if (c.fitState === 'no' || c.fitState === 'short') continue;          // known not to fit: never recommended
       if (c.critOnWayIn > 0) continue;                                      // a restriction on the drive in that could not be avoided
+      if (c.live === false) continue;                                       // a full site check found nothing open that fits
+      if (c.wxLevel === 2) continue;                                        // stop-and-wait weather where you would turn off
       const why = []; let s = 0;
       if (c.fitState === 'fits') { s += 25; why.push(['ok', c.fitNote || 'Posted length fits your trailer']); }
       else if (c.fitState === 'tight') { s += 14; why.push(['warn', c.fitNote || 'Posted length is tight']); }
@@ -404,9 +408,9 @@
       else if (c.sunMin >= dusk) { s += 10; why.push(['ok', `Parked ${fmtMin(c.sunMin)} before sunset`]); }
       else if (c.sunMin >= 0) { s += 4; why.push(['warn', `Only ${fmtMin(c.sunMin)} before sunset (you asked for ${dusk} min)`]); }
       else { why.push(['warn', `Arrive ${fmtMin(-c.sunMin)} after sunset`]); }
-      out.push(Object.assign({}, c, { score: s, why }));
+      out.push(Object.assign({}, c, { score: s, why, tier: c.live === true && c.fitState !== 'unknown' ? 0 : 1 }));
     }
-    return out.sort((a, b) => b.score - a.score);
+    return out.sort((a, b) => a.tier - b.tier || b.score - a.score);   // confirmed places always rank above unconfirmed backups
   }
   function fmtMin(m) { m = Math.round(m); return m >= 60 ? Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m' : m + ' min'; }
 

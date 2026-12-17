@@ -41,7 +41,7 @@
           const maxFt = s.max_trailer_length || s.max_rv_length || s.driveway_length || null;
           return {
             name: s.name || String(s.id), loop: s.loop_name || '', maxFt,
-            open: st ? st.every(x => x === 'available') : null, fcfs: st ? st.some(x => x === 'first-come-first-serve') : false,
+            open: !st ? null : st.every(x => x === 'available') ? true : st.some(x => x !== 'available' && x !== 'unknown') ? false : null,   // a night with no data is unknown, not full fcfs: st ? st.some(x => x === 'first-come-first-serve') : false,
             fits: maxFt ? maxFt >= rig.trailerFt : null, pullThrough: !!s.pull_through, hookups: [s.electric_hookups && 'Power', s.water_hookups && 'Water', s.sewer_hookups && 'Sewer'].filter(Boolean), url: s.reservation_url || c.cf.reservation_url || '',
           };
         });

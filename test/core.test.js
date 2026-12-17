@@ -76,6 +76,8 @@ const q=C6.poiQuery([{min_latitude:39,min_longitude:-100,max_latitude:39.1,max_l
  const h=C.sunTimes(38.88,-99.33,Date.UTC(2026,5,21,20));assert.ok(Math.abs(h.set-Date.UTC(2026,5,22,2,6))<5*60e3,'Hays June sunset '+new Date(h.set).toISOString());
  assert.equal(C.sunTimes(80,0,Date.UTC(2026,11,21,12)),null);
  const r=C.rankStops([{id:'short',fitState:'short',live:true,offMi:0},{id:'a',fitState:'fits',live:true,offMi:1,wxLevel:0,sunMin:90,hookups:3,pull:true},{id:'b',fitState:'unknown',live:null,offMi:1,wxLevel:null,sunMin:null},{id:'bad',fitState:'fits',live:true,offMi:0,critOnWayIn:1}],{duskMin:60});
- assert.deepEqual(r.map(x=>x.id),['a','b']);assert.ok(r[1].why.every(w=>w[0]!=='ok'),'unknown never shows as ok');
+ assert.deepEqual(r.map(x=>x.id),['a','b']);
+ {const q=C.rankStops([{id:'full',fitState:'fits',live:false,offMi:0,wxLevel:0,sunMin:200,hookups:3,pull:true},{id:'storm',fitState:'fits',live:true,offMi:0,wxLevel:2},{id:'unk',fitState:'fits',live:null,offMi:0,wxLevel:0,sunMin:200,hookups:3,pull:true},{id:'ok',fitState:'tight',live:true,offMi:9,wxLevel:1,sunMin:10}],{duskMin:60});assert.deepEqual(q.map(x=>x.id),['ok','unk'],'sold out and storm excluded, confirmed above unknown');}
+ assert.equal(C.fit({'maxlength:motorhome':'50 ft'},{trailerFt:45.4}).state,'unknown');assert.equal(C.fit({'maxlength:motorhome':'50 ft','maxlength:trailer':'40 ft'},{trailerFt:45.4}).state,'short');assert.ok(r[1].why.every(w=>w[0]!=='ok'),'unknown never shows as ok');
  const f=C.fuelRange({tankGal:48,mpg:10,pct:50,reservePct:20,drivenMi:44});assert.equal(Math.round(f.toReserveMi),100);assert.equal(C.fuelRange({tankGal:0,mpg:10,pct:50}),null);
  console.log('STOP+FUEL OK');}

@@ -43,6 +43,7 @@ console.log(s2,d.counts,d.maps,d.sites.map(x=>[x.name,x.maxFt,x.open,x.fits,x.pu
 assert.deepEqual(d.counts,{sites:6,open:3,openFit:1,openUnknownFit:1});
 {const c1=d.sites.find(x=>x.name==='C01'),c2=d.sites.find(x=>x.name==='C02');assert.equal(c1.maxFt,35,'fifth wheel limit, not motorhome');assert.equal(c1.fits,false);assert.equal(c2.towable,false);assert.equal(c2.fits,false);}
 assert.equal((await go('/rg/match?lat=39.03&lon=-105.03&name=Totally%20Different'))[1].id,null,'no weak match');
+assert.equal((await go('/rg/match?lat=39.03&lon=-105.03&name=Oak%20Campground'))[1].id,null,'the word Campground alone is not a match');
 assert.equal((await go('/cf/search'))[0],404);
 const [s3,e]=await go('/rg/campground/1?start=bad');assert.equal(s3,400);
 console.log('upstream calls',calls.length,'(second run should hit cache)');const n=calls.length;await go('/rg/campground/232447?start=2026-12-31&nights=2&len=45.4');console.log('new calls',calls.length-n);

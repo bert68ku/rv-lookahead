@@ -138,7 +138,7 @@ export default {
         const u = `${RIDB}/facilities?latitude=${lat}&longitude=${lon}&radius=3&limit=20&full=false`;
         const d = await (await cached(ctx, 'ridb:' + u, 604800, () => fetch(u, { headers: { apikey: env.RIDB_KEY, 'User-Agent': UA } }))).json();
         const list = (d.RECDATA || []).filter(f => /campground/i.test(f.FacilityTypeDescription || ''));
-        list.forEach(f => { f._d = Math.hypot(f.FacilityLatitude - lat, (f.FacilityLongitude - lon) * Math.cos(lat * Math.PI / 180)); f._n = name && name.split(/\W+/).filter(w => w.length > 3 && (f.FacilityName || '').toLowerCase().includes(w)).length; });
+        list.forEach(f => { f._d = Math.hypot(f.FacilityLatitude - lat, (f.FacilityLongitude - lon) * Math.cos(lat * Math.PI / 180)); f._n = name && name.split(/\W+/).filter(w => w.length > 3 && !GENERIC.test(w) && (f.FacilityName || '').toLowerCase().split(/\W+/).includes(w)).length; });
         list.sort((a, b) => b._n - a._n || a._d - b._d);
         // Only accept a confident match: a shared name word, or the same spot (about 250 m) when it is the only campground there.
         const ok = x => x._n > 0 || (x._d < 0.0023 && list.filter(y => y._d < 0.0023).length === 1);
@@ -157,7 +157,8 @@ export default {
         const out = sites.map(s => {
           const a = avail.sites[s.id];
           const st = a ? dates.map(d => a[d + 'T00:00:00Z'] || 'Unknown') : null;
-          const open = st ? st.every(x => /^(Available|Open)$/i.test(x)) : null;
+          const isOpen = x => /^(Available|Open)$/i.test(x);
+          const open = !st ? null : st.every(isOpen) ? true : st.some(x => !isOpen(x) && x !== 'Unknown') ? false : null;   // a night with no data is unknown, not full
           const fcfs = st ? st.some(x => /walk|first/i.test(x)) : false;
           return { ...s, open, fcfs, status: st ? st[0] : 'Unknown', fits: s.towable === false ? false : s.maxFt == null ? null : s.maxFt >= len };
         });
@@ -266,6 +267,7 @@ async function hereRoute(b, env) {
     features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: { summary: { distance: dist, duration: dur }, segments: [{ steps }] } }] };
 }
 
+const GENERIC = /^(campgrounds?|camping|camps?|parks?|resorts?|lakes?|rivers?|creek|recreation|areas?|state|national|forest|county|city|site|sites|group|north|south|east|west|upper|lower|family)$/;
 function need(v, name) { if (!v) { const e = new Error(name + ' is not set on the helper'); e.status = 501; throw e; } }
 function ymd(s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(s || '')) { const e = new Error('date must be YYYY-MM-DD'); e.status = 400; throw e; } return s; }
 function addDays(s, n) { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
