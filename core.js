@@ -130,7 +130,7 @@
 
   // Returns {state: 'no'|'fits'|'tight'|'short'|'unknown', note}
   function fit(tags, rig) {
-    if (tags.caravans === 'no' || tags.motorhome === 'no') return { state: 'no', note: 'No RVs or trailers' };
+    if (tags.caravans === 'no') return { state: 'no', note: 'No RVs or trailers' };
     if (tags.backcountry === 'yes' || tags.camp_site === 'backcountry' || tags.camp_site === 'tent') return { state: 'no', note: 'Tent or backcountry only' };
     if (tags.group_only === 'yes') return { state: 'no', note: 'Group sites only' };
     const keys = ['maxlength:caravan', 'maxlength:trailer', 'maxlength'];
@@ -393,7 +393,7 @@
       if (c.fitState === 'fits') { s += 25; why.push(['ok', c.fitNote || 'Posted length fits your trailer']); }
       else if (c.fitState === 'tight') { s += 14; why.push(['warn', c.fitNote || 'Posted length is tight']); }
       else { s += 8; why.push(['unk', 'Site length not posted: call to confirm it fits']); }
-      if (c.live === true) { s += 20; why.push(['ok', 'An open site that fits was confirmed just now']); }
+      if (c.live === true) { s += 20; why.push(['ok', 'An open site that fits was reported. Recheck before you book']); }
       else if (c.live === false) { why.push(['warn', 'No open site that fits was found']); }
       else { s += 6; why.push(['unk', 'Availability unknown: no live source for this place']); }
       if (c.detourMin != null) { s += 15 * Math.max(0, 1 - c.detourMin / 30); why.push([c.detourMin <= 15 ? 'ok' : 'warn', `About ${Math.round(c.detourMin)} min drive in from your route (truck-routed)`]); }
@@ -401,10 +401,10 @@
       if (c.wxLevel === 0) { s += 15; why.push(['ok', 'No weather flag where you turn off']); }
       else if (c.wxLevel === 1) { s += 6; why.push(['warn', 'Weather caution near there: ' + (c.wxNote || '')]); }
       else if (c.wxLevel === 2) { why.push(['warn', 'Stop-and-wait weather near there: ' + (c.wxNote || '')]); }
-      else { s += 7; why.push(['unk', 'Weather at arrival not loaded yet']); }
+      else { s += 7; why.push(['unk', c.future ? 'Weather not checked: the stay is on a later date' : 'Weather at arrival not loaded yet']); }
       const am = Math.min(3, c.hookups || 0) / 3 * 7 + (c.pull ? 3 : 0);
       s += am; if (c.hookups || c.pull) why.push(['ok', [c.hookups ? c.hookups + ' hookup type' + (c.hookups > 1 ? 's' : '') + ' listed' : '', c.pull ? 'pull-through listed' : ''].filter(Boolean).join(', ')]);
-      if (c.sunMin == null) { s += 4; why.push(['unk', 'Sunset not computed']); }
+      if (c.sunMin == null) { s += 4; why.push(['unk', c.future ? 'Sunset not checked: arrival time on that date is not known' : 'Sunset not computed']); }
       else if (c.sunMin >= dusk) { s += 10; why.push(['ok', `Parked ${fmtMin(c.sunMin)} before sunset`]); }
       else if (c.sunMin >= 0) { s += 4; why.push(['warn', `Only ${fmtMin(c.sunMin)} before sunset (you asked for ${dusk} min)`]); }
       else { why.push(['warn', `Arrive ${fmtMin(-c.sunMin)} after sunset`]); }
@@ -421,11 +421,23 @@
     return { toReserveMi: Math.max(0, usable * f.mpg - (f.drivenMi || 0)), toEmptyMi: Math.max(0, f.tankGal * f.pct / 100 * f.mpg - (f.drivenMi || 0)), fullRangeMi: f.tankGal * (100 - (f.reservePct || 0)) / 100 * f.mpg };
   }
 
+  // What is known about fit and an open site. A detailed site check overrules the first search result, also when that check failed.
+  function stopEvidence(r, report) {
+    if (['no', 'short'].includes(r.fit.state)) return { live: false, fit: r.fit };          // a posted limit always wins
+    if (!report) return { live: r.live === true ? true : null, fit: r.fit };
+    const c = report.counts;
+    if (c && c.openFit > 0 && !report.offline) return { live: true, fit: { state: 'fits', note: 'Open site fits the trailer' } };
+    const unknown = !c || report.offline || !c.sites || c.unknown > 0 || c.openUnknownFit > 0;
+    const note = report.loading ? 'Checking sites' : unknown ? 'Open site that fits: not confirmed' : 'No open site that fits';
+    return { live: unknown ? null : false, fit: r.live ? { state: 'unknown', note } : r.fit };
+  }
+  function arrivalHours(hours, minutes) { return hours + (Number.isFinite(minutes) ? minutes / 60 : 0); }
+
   function fmtHrs(h) {
     const m = Math.round(h * 60);
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { sunTimes, rankStops, fmtMin, fuelRange, hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { stopEvidence, arrivalHours, sunTimes, rankStops, fmtMin, fuelRange, hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

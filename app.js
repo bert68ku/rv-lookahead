@@ -20,12 +20,20 @@ let fromPt = null, toPt = null;
 let results = [], curBand = null, lastSearchT = null, watchId = null;
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 let stay = { start: today(), nights: 1 };
-const reports = {};   // campground id -> availability report
+let reports = Object.create(null);   // campground id -> availability report, replaced on every new search
+let searchVersion = 0;               // only the newest search may publish results
+function invalidateStops() {
+  searchVersion++;
+  reports = Object.create(null);     // late answers from an older search land in the retired object
+  results = [];
+  $('best').innerHTML = '';
+  $('refresh').disabled = false;
+}
 const helperOn = () => !!(P.helper.url && !P.helper.caps.error && P.helper.caps.ok);
 
 const rig = () => ({ heightFt: +S.heightFt, widthFt: +S.widthFt, trailerFt: +S.trailerFt, totalFt: +S.totalFt, weightLb: +S.weightLb });
 const rigKey = r => r ? [r.heightFt, r.widthFt, r.trailerFt, r.totalFt, r.weightLb, r.hazmat ? 1 : 0].join('|') : '';
-const routeStale = () => !!(route && route.rig && rigKey(route.rig) !== rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })));
+const routeStale = () => !!(route && rigKey(route.rig) !== rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })));
 const pace = () => 1 + (+S.pacePct || 0) / 100;
 const hoursList = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
 // Busy bar: shows what is running right now, in both the trip card and the results card.
@@ -141,6 +149,7 @@ function noticeText(n) {
 const noticeList = () => (route?.notices || []).filter(n => !IGNORE_NOTICE.test(n.code || ''));
 const isCrit = n => n.severity === 'critical' || /^violated/.test(n.code || '');
 function noticeHtml() {
+  if (routeStale()) return '';   // restriction results for the old rig size must not be shown as current
   const here = route.source && /^HERE/.test(route.source);
   if (!here) return `<div class="nb warn" style="flex-basis:100%"><b>Clearances: unknown.</b> This route came from OpenRouteService, which applies your height and weight but does not report restrictions it could not avoid. Watch posted signs.</div>`;
   const ns = noticeList();
@@ -308,6 +317,10 @@ async function overpassNow(q, onStep = () => {}) {
 // ---------- Search along route ----------
 async function searchCamps() {
   if (!route) return;
+  invalidateStops();
+  const version = searchVersion;
+  renderList();
+  if (routeStale()) { summary(); busy(''); return; }
   const si = startIndex();
   const bands = C.makeBands(hoursList());
   const win = C.windowIndices(route.time, si, bands, pace());
@@ -322,23 +335,26 @@ async function searchCamps() {
   $('refresh').disabled = true;
   let liveErr = '';
   try {
-    const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI), m => busy(`Step 1 of ${steps}: campgrounds along ${miles} mi, ${m}`));
-    results = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig()).filter(r => r.offMi <= +S.radiusMi);
+    const els = await overpass(C.overpassQuery(pts, +S.radiusMi * C.MI), m => version === searchVersion && busy(`Step 1 of ${steps}: campgrounds along ${miles} mi, ${m}`));
+    if (version !== searchVersion) return;
+    let found = C.placeResults(els, route.coords, route.time, win, si, bands, pace(), rig()).filter(r => r.offMi <= +S.radiusMi);
     if (helperOn() && P.helper.caps.campflare) {
       status('Checking live availability for ' + stayLabel() + '...');
-      busy(`Step 2 of 2: found ${results.length} campgrounds, checking which have an open site ${stayLabel()} that fits your rig`);
-      try { results = mergeLive(results, await liveSearch(si, bands, win)); }
+      busy(`Step 2 of 2: found ${found.length} campgrounds, checking which have an open site ${stayLabel()} that fits your rig`);
+      try { found = mergeLive(found, await liveSearch(si, bands, win, version)); }
       catch (e) { liveErr = e.message; }
     }
+    if (version !== searchVersion) return;
+    results = found;
     lastSearchT = route.time[si];
     const at = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const live = results.filter(r => r.live).length;
     if (liveErr) status(`Found ${results.length} places. Live availability check FAILED (${liveErr}), so open sites are unknown, not sold out. Updated ${at}.`, true);
-    else status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} with an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
+    else status(`Found ${results.length} places` + (helperOn() && P.helper.caps.campflare ? `, ${live} reporting an open site that fits ${stayLabel()}` : '') + `. Updated ${at}.`);
     if (!curBand || !bands.some(b => b.h === curBand)) curBand = bands[0].h;
     renderList();
-  } catch (e) { status(e.message, true); $('list').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
-  finally { $('refresh').disabled = false; busy(''); }
+  } catch (e) { if (version !== searchVersion) return; status(e.message, true); $('list').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+  finally { if (version === searchVersion) { $('refresh').disabled = false; busy(''); } }
 }
 
 function stayLabel() {
@@ -348,7 +364,7 @@ function stayLabel() {
 
 const AGENCY = a => /state/i.test(a) ? 'State park' : /forest service|park service|land management|corps|reclamation|fish and wildlife|national/i.test(a) ? 'Federal' : /county|city|municipal|regional/i.test(a) ? 'County / city' : /koa/i.test(a) ? 'KOA' : 'Campground';
 
-async function liveSearch(si, bands, win) {
+async function liveSearch(si, bands, win, version) {
   const out = [];
   const pad = +S.radiusMi * C.MI;
   for (const b of bands) {
@@ -356,6 +372,7 @@ async function liveSearch(si, bands, win) {
     const a = C.indexAtTime(route.time, t0 + b.lo * 3600 / pace()), z = C.indexAtTime(route.time, t0 + b.hi * 3600 / pace());
     if (z <= a) continue;
     const got = await P.cfSearch(C.bboxOf(C.sample(route.coords, a, z, 5000), pad), stay, rig());
+    if (version !== searchVersion) return [];
     out.push(...got);
   }
   const seen = new Set();
@@ -368,7 +385,7 @@ async function liveSearch(si, bands, win) {
       id: 'cf/' + c.id, lat: c.location.latitude, lon: c.location.longitude, name: c.name, cf: c, live: true,
       tags: { website: c.reservation_url || (c.links && c.links[0] && c.links[0].url), phone: c.contact && c.contact.primary_phone },
       kind: /koa/i.test(c.name) ? 'KOA' : AGENCY(agency + ' ' + c.name),
-      fit: { state: 'fits', note: 'Open site fits ' + Math.round(rig().trailerFt) + ' ft, ' + stayLabel() },
+      fit: { state: 'fits', note: 'Open site fits ' + rig().trailerFt + ' ft, ' + stayLabel() },
       amen: [am.electric_hookups && 'Power', am.water_hookups && 'Water', am.sewer_hookups && 'Sewer', am.dump_station && 'Dump', c.has_pull_through_sites && 'Pull-through', c.big_rig_friendly && 'Big rig friendly',
         c.price && c.price.minimum != null && ('$' + c.price.minimum + (c.price.maximum > c.price.minimum ? '-' + c.price.maximum : '')),
         c.cell_service && c.cell_service.att != null && ('AT&T ' + Math.round(c.cell_service.att * 100) + '%')].filter(Boolean),
@@ -377,11 +394,21 @@ async function liveSearch(si, bands, win) {
 }
 
 function mergeLive(osm, live) {
-  // Same place only: within 150 m, or within 600 m and sharing a real name word. Two neighbors on one lake stay separate.
-  const words = n => String(n || '').toLowerCase().split(/\W+/).filter(x => x.length > 3 && !/^(camp|campground|park|resort|state|national|area|recreation|lake|river)$/.test(x));
-  const near = (a, b) => { const m = C.hav([a.lon, a.lat], [b.lon, b.lat]); if (m < 150) return true; if (m >= 600) return false; const wb = words(b.name); return words(a.name).some(x => wb.includes(x)); };
-  const rest = osm.filter(o => !live.some(l => near(l, o)));
-  for (const l of live) { const o = osm.find(x => near(l, x)); if (o) { l.osm = o; if (!l.tags.website) l.tags.website = o.tags.website; } }
+  // Merge only when it is clearly the same place: same distinctive name, within 600 m, and no second candidate.
+  // A missed merge shows a duplicate. A wrong merge would hide a campground, so we prefer the duplicate.
+  const key = n => String(n || '').toLowerCase().split(/[^a-z0-9]+/)
+    .filter(w => w && !/^(the|cg|campground|campgrounds|camping|rv|park|resort|recreation|area|state|national|lake|unnamed)$/.test(w)).join(' ');
+  const near = (a, b) => key(a.name) && key(a.name) === key(b.name) && C.hav([a.lon, a.lat], [b.lon, b.lat]) <= 600;
+  const merged = new Set();
+  for (const l of live) {
+    const matches = osm.filter(o => near(l, o));
+    if (matches.length !== 1 || live.filter(x => near(x, matches[0])).length !== 1) continue;
+    const o = matches[0];
+    if (['no', 'short'].includes(o.fit.state)) { l.fit = o.fit; l.live = false; }   // a posted limit on the map still wins
+    merged.add(o); l.osm = o;
+    if (!l.tags.website) l.tags.website = o.tags.website;
+  }
+  const rest = osm.filter(o => !merged.has(o));
   const rank = { fits: 0, tight: 1, unknown: 2, short: 3, no: 4 };
   return [...live, ...rest].sort((x, y) => x.band - y.band || (y.live === true) - (x.live === true) || rank[x.fit.state] - rank[y.fit.state] || x.offMi - y.offMi);
 }
@@ -391,6 +418,8 @@ function etaText(hrs) {
   return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+// What we know now about fit and an open site. A detailed site check overrules the first search result.
+const evidence = r => C.stopEvidence(r, reports[r.id]);
 function renderList() {
   $('resCard').hidden = !route;
   if (!route) return;
@@ -420,13 +449,13 @@ function renderList() {
       r.kind === 'KOA' ? `<a href="https://koa.com/search/?txtLocation=${encodeURIComponent(r.name)}" target="_blank" rel="noopener">KOA.com</a>` : '',
     ].filter(Boolean).join('');
     return `<article class="camp" data-id="${esc(r.id)}">
-      <h3 data-id="${esc(r.id)}"><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
-      <div class="meta"><span class="badge b-${r.fit.state}">${esc(r.fit.note)}</span><span>${esc(r.kind)}</span>
-        <span>${C.fmtHrs(r.hrs)} ahead, ~${arriveText(r)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span>${sunHtml(r)}</div>
+      <h3 data-id="${esc(r.id)}"><span class="num" style="background:${FITCOL[evidence(r).fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
+      <div class="meta"><span class="badge b-${evidence(r).fit.state}">${esc(evidence(r).fit.note)}</span><span>${esc(r.kind)}</span>
+        <span>${C.fmtHrs(r.hrs)} ahead, ${arriveText(r)}</span><span>${r.offMi < 0.3 ? 'on route' : r.offMi.toFixed(1) + ' mi off route'}</span>${sunHtml(r)}</div>
       ${r.amen.length ? `<div class="meta">${r.amen.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
       <div class="links">${links}</div>
       <div class="din" id="din-${esc(r.id.replace(/\W/g, '_'))}">${dinHtml(r)}</div>
-      ${helperOn() && P.adapters.some(x => x.can(r)) ? `<div><button type="button" class="chk-sites" data-id="${esc(r.id)}">${reports[r.id] ? 'Recheck sites' : 'Check open sites'}</button></div>` : ''}
+      ${helperOn() && P.adapters.some(x => x.can(r)) ? `<div><button type="button" class="chk-sites" data-id="${esc(r.id)}">${reports[r.id] && !reports[r.id].loading ? 'Recheck sites' : 'Check open sites'}</button></div>` : ''}
       <div class="rep" id="rep-${esc(r.id.replace(/\W/g, '_'))}">${reports[r.id] ? reportHtml(r, reports[r.id]) : ''}</div></article>`;
   }).join('') : `<p class="note">No mapped campgrounds in this stretch within ${esc(S.radiusMi)} miles. Try the links below or widen the search in Settings.</p>`;
 
@@ -446,8 +475,8 @@ function renderList() {
   for (const r of shown) {
     const on = r.band === curBand;
     L.marker([r.lat, r.lon], { zIndexOffset: on ? 1000 : 0, opacity: on ? 1 : .55,
-      icon: L.divIcon({ className: 'pin', html: `<span style="background:${FITCOL[r.fit.state]}">${r.num}</span>`, iconSize: [28, 28], iconAnchor: [14, 14] }) })
-      .bindPopup(`<b>#${r.num} ${esc(r.name)}</b><br>${esc(r.kind)}, ${esc(r.fit.note)}<br>${C.fmtHrs(r.hrs)} ahead`)
+      icon: L.divIcon({ className: 'pin', html: `<span style="background:${FITCOL[evidence(r).fit.state]}">${r.num}</span>`, iconSize: [28, 28], iconAnchor: [14, 14] }) })
+      .bindPopup(`<b>#${r.num} ${esc(r.name)}</b><br>${esc(r.kind)}, ${esc(evidence(r).fit.note)}<br>${C.fmtHrs(r.hrs)} ahead`)
       .on('click', () => { curBand = r.band; showView('camps'); renderList(); const el = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); el && el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); })
       .addTo(lyr.camps)._rid = r.id;
   }
@@ -467,10 +496,10 @@ function reportHtml(r, d) {
   if (d.loading) return '<p class="note">Checking sites...</p>';
   if (d.error) return `<p class="note err">${esc(d.error)}</p>`;
   if (d.none) return `<p class="note">${esc(d.note)} Call or use the website and park map links above.</p>`;
-  const c = d.counts, len = Math.round(rig().trailerFt);
+  const c = d.counts, len = rig().trailerFt;
   const head = c.openFit ? `<b class="big ok">${c.openFit} open site${c.openFit > 1 ? 's' : ''} fit ${len} ft</b>`
     : c.open ? `<b class="big warn">${c.open} open, ${c.openUnknownFit} with length not listed</b>`
-    : d.offline || (c.sites && c.unknown === c.sites) ? `<b class="big unk">Availability unknown: the source did not answer</b>`
+    : d.offline || !c.sites || c.unknown === c.sites ? `<b class="big unk">Availability unconfirmed for the full stay</b>`
     : c.unknown ? `<b class="big warn">No confirmed open sites. ${c.unknown} of ${c.sites} could not be checked</b>`
     : `<b class="big bad">No open sites ${esc(stayLabel())}</b>`;
   const rows = d.sites.filter(s => s.open).slice(0, 12).map(s => `<tr><td>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}</td><td>${esc(s.loop || '')}</td>
@@ -486,17 +515,19 @@ function reportHtml(r, d) {
 $('list').addEventListener('click', async e => {
   const b = e.target.closest('button.chk-sites'); if (!b) return;
   const r = results.find(x => x.id === b.dataset.id); if (!r) return;
-  const slot = document.getElementById('rep-' + r.id.replace(/\W/g, '_'));
-  reports[r.id] = { loading: true }; slot.innerHTML = reportHtml(r, reports[r.id]); b.disabled = true;
-  try { reports[r.id] = await P.report(r, stay, rig()); } catch (err) { reports[r.id] = { error: err.message }; }
-  slot.innerHTML = reportHtml(r, reports[r.id]); b.disabled = false; b.textContent = 'Recheck sites';
-  renderBest();   // the pick must follow what the site check just found
+  const cache = reports;               // if a new search starts meanwhile, this answer stays in the retired object
+  if (cache[r.id]?.loading) return;
+  cache[r.id] = { loading: true };
+  renderList();
+  try { cache[r.id] = await P.report(r, { ...stay }, rig()); }
+  catch (err) { cache[r.id] = { error: err.message }; }
+  if (cache === reports) renderList();   // card, map pin and the pick all follow the check
 });
 
 $('stayDate').value = stay.start;
 $('stayDate').min = today();
-$('stayDate').addEventListener('change', () => { stay.start = $('stayDate').value || today(); for (const k in reports) delete reports[k]; if (route) searchCamps(); });
-$('stayN').addEventListener('change', () => { stay.nights = +$('stayN').value || 1; for (const k in reports) delete reports[k]; if (route) searchCamps(); });
+$('stayDate').addEventListener('change', () => { stay.start = $('stayDate').value || today(); if (route) searchCamps(); });
+$('stayN').addEventListener('change', () => { stay.nights = +$('stayN').value || 1; if (route) searchCamps(); });
 
 // ---------- Weather ----------
 // Sources (checked 2026-12-07): open-meteo.com/en/docs, weather.gov/documentation/services-web-alerts,
@@ -528,6 +559,7 @@ function wxIcon(x, color) {
 
 async function routeWeather() {
   if (!route || wxBusy) return;
+  const forecastRoute = route;
   wxBusy = true; $('wxCard').hidden = false;
   $('wxBody').innerHTML = '<p class="note">Loading forecast along the route...</p>';
   try {
@@ -539,6 +571,7 @@ async function routeWeather() {
     if (!r.ok) throw new Error('Forecast failed (' + r.status + '): ' + (await r.text()).slice(0, 120));
     let j = await r.json(); if (!Array.isArray(j)) j = [j];
     const now = Date.now() / 1000;
+    if (forecastRoute !== route) return;   // a forecast for the old route must not be shown on the new one
     const rows = pts.map((p, n) => {
       const h = j[n] && j[n].hourly; if (!h) return null;
       const eta = now + p.hrs * 3600;
@@ -554,7 +587,7 @@ async function routeWeather() {
     const worst = rows.reduce((a, b) => b.level > a.level ? b : a, rows[0] || { level: 0, notes: [] });
     const head = worst.level === 2 ? `<p class="big bad">Stop-and-wait weather around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>`
       : worst.level === 1 ? `<p class="big warn">Use caution around ${etaText(worst.p.hrs)}: ${esc(worst.notes.join(', '))}</p>` : '<p class="big ok">No wind, snow or ice flags on this route.</p>';
-    wxRows = rows; renderNow();
+    wxRows = rows; renderNow(); renderList();
     const flagged = wxStretches(rows).filter(s => s.level);
     const span = s => s.n > 1 ? `${etaText(s.a.p.hrs)} to ${etaText(s.b.p.hrs)}` : etaText(s.a.p.hrs);
     $('wxBody').innerHTML = head + (flagged.length ? '<div class="rows">' + flagged.map(s => `<div class="r"><div class="t">${etaText(s.a.p.hrs)}<small>mile ${Math.round(s.a.mi)}${s.n > 1 ? ' to ' + Math.round(s.b.mi) : ''}</small></div>
@@ -568,7 +601,7 @@ async function routeWeather() {
     futureWx(pts).catch(e => { $('futNote').textContent = 'Forecast map failed: ' + e.message; });
     await routeAlerts(pts, rows);
   } catch (e) { $('wxBody').innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
-  finally { wxBusy = false; }
+  finally { wxBusy = false; if (forecastRoute !== route) routeWeather(); }
 }
 
 // Forecast hazards: color the route between check points, labelled with when you get there.
@@ -1058,17 +1091,16 @@ async function fuelPrices() {
 // Keyed by everything the answer depends on: this route, where you leave it, the rig, the pace. A new route or rig never reuses an old answer.
 const dkey = r => [r.id, route && route.planned, r.routeIdx, rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })), pace()].join('~');
 const detours = {};   // campground id -> {loading} | {error} | {min, mi, crit, caution, source}
-// The one arrival time used everywhere: drive time to the turn-off, plus the drive in once checked,
-// moved to the stay date when you picked a future one.
-function arriveMs(r) {
-  const d = detours[dkey(r)];
-  let t = Date.now() + r.hrs * 3600e3 + (d && d.min ? d.min * 60e3 : 0);
-  const days = Math.round((Date.parse(stay.start + 'T12:00:00') - Date.parse(today() + 'T12:00:00')) / 864e5);
-  if (days > 0) t += days * 864e5;
-  return t;
-}
-const arriveText = r => clock(arriveMs(r)) + (detours[dkey(r)] && detours[dkey(r)].min ? ' at the campground' : ' at the turn-off');
+// The one arrival time used everywhere: drive time to the turn-off plus the drive in once it has been checked.
+// For a stay on a later date the app does not know when you will leave, so it shows no clock time, sunset or weather.
+const stayToday = () => stay.start === today();
+const campHours = r => C.arrivalHours(r.hrs, detours[dkey(r)]?.min);
+const arriveMs = r => Date.now() + campHours(r) * 3600e3;
+const arriveText = r => stayToday()
+  ? '~' + clock(arriveMs(r)) + (detours[dkey(r)]?.min == null ? ' at the turn-off' : ' at the campground')
+  : 'arrival depends on when you leave';
 function sunInfo(r) {
+  if (!stayToday()) return null;
   const arrive = arriveMs(r);
   const s = C.sunTimes(r.lat, r.lon, arrive);
   return s ? { set: s.set, min: (s.set - arrive) / 60e3 } : null;
@@ -1111,23 +1143,12 @@ $('resCard').addEventListener('click', async e => {
   const p = checkDetour(r); renderList(); await p; renderList();
 });
 let autoDin = '';   // one automatic drive-in check per recommended place, so it cannot loop
-// What we know about an open site that fits. A detailed site check always beats the first search result.
-function liveOf(r) {
-  const d = reports[r.id];
-  if (d && d.counts && !d.loading && !d.error && !d.none) {
-    const k = d.counts;
-    if (k.openFit > 0) return true;
-    if (d.offline || k.unknown > 0 || k.openUnknownFit > 0) return null;   // could not be confirmed either way
-    return false;                                                          // every site checked: none open that fits
-  }
-  return r.live === true ? true : null;
-}
 function candOf(r) {
   const d = detours[dkey(r)], s = sunInfo(r);
   let wx = null;
-  if (wxRows && wxRows.length) wx = wxRows.reduce((m, x) => Math.abs(x.p.idx - r.routeIdx) < Math.abs(m.p.idx - r.routeIdx) ? x : m);
+  if (stayToday() && wxRows && wxRows.length) wx = wxRows.reduce((m, x) => Math.abs(x.p.idx - r.routeIdx) < Math.abs(m.p.idx - r.routeIdx) ? x : m);
   const am = r.amen || [];
-  return { id: r.id, r, fitState: r.fit.state, fitNote: r.fit.note, live: liveOf(r), offMi: r.offMi,
+  return { id: r.id, r, future: !stayToday(), fitState: evidence(r).fit.state, fitNote: evidence(r).fit.note, live: evidence(r).live, offMi: r.offMi,
     detourMin: d && d.min != null ? d.min : null, critOnWayIn: d && d.min != null ? d.crit : null,
     wxLevel: wx ? wx.level : null, wxNote: wx ? wx.notes.join(', ') : '', hookups: ['Power', 'Water', 'Sewer'].filter(x => am.includes(x)).length, pull: am.includes('Pull-through'), sunMin: s ? s.min : null };
 }
@@ -1138,11 +1159,11 @@ function renderBest() {
   if (!ranked.length) { el.innerHTML = shown.length ? '<div class="bx"><div class="kick">No recommended stop</div><p class="note" style="margin:4px 0 0">Every place found is known to be too short, confirmed full, has a restriction on the drive in, or sits in stop-and-wait weather. Check the list below, or widen the search in Settings.</p></div>' : ''; return; }
   const top = ranked[0], r = top.r;
   if (autoDin !== dkey(r) && !detours[dkey(r)]) { autoDin = dkey(r); checkDetour(r).then(renderList); }
-  const proof = top.live === true && top.fitState !== 'unknown';
+  const proof = top.live === true && top.fitState !== 'unknown' && top.critOnWayIn === 0;
   const alt = ranked.slice(1, 3).map((x, i) => `<button type="button" class="alt" data-id="${esc(x.r.id)}"><b>${i + 2}. #${x.r.num} ${esc(x.r.name)}</b><small>${C.fmtHrs(x.r.hrs)} ahead · ${x.live === true ? '✓ open site confirmed' : '? availability unknown'} · ${x.fitState === 'unknown' ? '? length not posted' : esc(x.fitNote || '')}${x.sunMin != null && x.sunMin < 0 ? ' · ! after dark' : ''}</small></button>`).join('');
-  el.innerHTML = `<div class="bx"><div class="kick">${proof ? 'Best overnight stop' : 'Best guess for tonight (not confirmed)'}</div>
+  el.innerHTML = `<div class="bx"><div class="kick">${proof ? 'Best overnight stop' : 'Possible stop (not confirmed)'}</div>
     <h3><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
-    <div class="meta"><span>${r.band} h tab</span><span>${C.fmtHrs(r.hrs)} ahead, arrive ~${arriveText(r)}</span><span>${esc(r.kind)}</span></div>
+    <div class="meta"><span>${r.band} h tab</span><span>${C.fmtHrs(r.hrs)} ahead, ${arriveText(r)}</span><span>${esc(r.kind)}</span></div>
     <ul class="why">${top.why.map(w => `<li class="${w[0]}">${esc(w[1])}</li>`).join('')}</ul>
     <button type="button" class="alt go" data-id="${esc(r.id)}">Show it in the list</button>
     ${alt ? '<p style="margin:10px 0 4px"><b>Backups, in order</b></p>' + alt : ''}
@@ -1180,7 +1201,7 @@ function fuelPlan() {
       ? `<b class="big ok">You can reach the destination above your ${+S.reservePct || 0}% reserve.</b><p class="note">Range to reserve about ${Math.round(f.toReserveMi)} mi, ${Math.round(leftMi)} mi to go. Based on the ${fn.pct}% you entered${fn.atDist < route.dist[si] ? ' and the miles driven since' : ''}.</p>`
       : `<b class="big ${f.toReserveMi < 50 ? 'bad' : 'warn'}">Fill up within ${Math.round(f.toReserveMi)} mi, by about ${etaText(hrs)}.</b>
         <p class="note">That is where you reach your ${+S.reservePct || 0}% reserve (empty about ${Math.round(f.toEmptyMi)} mi). Based on the ${fn.pct}% you entered, ${+S.tankGal} gal and ${+S.mpg} mpg. Wind, hills and speed change this.</p>` +
-        (sure.length ? `<p><b>Last diesel stops before that point:</b></p><div class="rows">${sure.map(x => `<div class="r" data-n="${pois.indexOf(x.p)}"><div class="t"><b>${etaText(x.p.hrs)}</b><small>mile ${Math.round(x.p.mi)}</small></div><div class="m"><b>${esc(x.p.name)}</b><small>${x.st === 'yes' ? '🟢 Diesel listed' : '🟡 Diesel likely, not listed'} · ${POI[x.p.kind].label}${x.p.off != null && x.p.off >= 0.3 ? ' · ' + x.p.off.toFixed(1) + ' mi off route' : ' · on route'}</small></div></div>`).join('')}</div>`
+        (sure.length ? `<p><b>Diesel stops before that point.</b> <span class="note">Miles off the route are straight-line, so the real drive is longer. Check access for your rig.</span></p><div class="rows">${sure.map(x => `<div class="r" data-n="${pois.indexOf(x.p)}"><div class="t"><b>${etaText(x.p.hrs)}</b><small>mile ${Math.round(x.p.mi)}</small></div><div class="m"><b>${esc(x.p.name)}</b><small>${x.st === 'yes' ? '🟢 Diesel listed' : '🟡 Diesel likely, not listed'} · ${POI[x.p.kind].label}${x.p.off != null && x.p.off >= 0.3 ? ' · ' + x.p.off.toFixed(1) + ' mi off route' : ' · on route'}</small></div></div>`).join('')}</div>`
           : before.length ? `<p class="note"><b>No stop with diesel confirmed before that point.</b> ${before.length} fuel stop${before.length > 1 ? 's' : ''} there do not list their fuel types (unknown, not "no diesel"). Check the Stops list.</p>`
           : `<p class="note err"><b>No fuel stop found before that point in the stops loaded so far.</b> Set Stops to "Whole route" or fill up now. Missing map data is possible.</p>`);
   }
@@ -1216,7 +1237,9 @@ $('follow').addEventListener('click', () => {
   watchId = navigator.geolocation.watchPosition(p => {
     here = [p.coords.longitude, p.coords.latitude]; drawMe();
     if (!route) return;
-    const si = startIndex(); drawBands(si); summary(); fuelPlan();
+    const si = startIndex(); drawBands(si); summary();
+    if (document.activeElement !== $('fuelPct')) fuelPlan();   // do not wipe the box while you are typing in it
+    if ($('refresh').disabled) return;                          // a search is already running
     // Re-search when you have driven 30+ minutes of route since the last search.
     if (lastSearchT == null || route.time[si] - lastSearchT > 1800) { searchCamps(); routeWeather(); renderRoads(); routeTraffic(); routePois(); } else renderList();
   }, e => status('Location: ' + e.message, true), { enableHighAccuracy: true, maximumAge: 30000 });
@@ -1255,7 +1278,9 @@ $('plan').addEventListener('click', async () => {
     let a = fromPt;
     if (!a) { if ($('from').value.trim()) { await find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; $('plan').click(); }); return; } a = here || await locate(); }
     status('Planning an RV-safe route...'); busy('Planning an RV-safe route for your rig...'); $('plan').disabled = true;
+    const requestedRig = { ...rig(), hazmat: !!S.hazmat }, requestedEnd = toPt;
     const r = await getRoute(a, toPt);
+    if (requestedEnd !== toPt || rigKey(requestedRig) !== rigKey({ ...rig(), hazmat: !!S.hazmat })) throw new Error('Destination or rig changed while routing. Tap Plan route again.');
     route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now(), rig: Object.assign(rig(), { hazmat: !!S.hazmat }), ends: [a, toPt] });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null; tripOpen = false; wxRows = null; trafficOut = null;
@@ -1278,6 +1303,8 @@ $('setForm').addEventListener('submit', e => {
   for (const [id, k] of Object.entries(F)) { const v = $(id).value.replace(/\s+/g, k === 'hours' ? ' ' : '').trim(); S[k] = ['key', 'hours', 'helperUrl', 'appToken'].includes(k) ? v : (v === '' ? DEF[k] : +v); }
   if (!hoursList().length) S.hours = DEF.hours;
   S.hazmat = $('sHaz').checked; S.hide = $('sHide').checked;
+  invalidateStops();
+  if (route) renderList();
   store.set('settings', S);
   fuelPlan();
   connectHelper().then(async () => {
