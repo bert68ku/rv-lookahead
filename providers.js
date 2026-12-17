@@ -38,10 +38,12 @@
         const list = (Array.isArray(sites) ? sites : (sites.campsites || [])).map(s => {
           const a = byId[String(s.id)];
           const st = a ? dates.map(d => a[d] || 'unknown') : null;
-          const maxFt = s.max_trailer_length || s.max_rv_length || s.driveway_length || null;
+          const maxFt = s.max_trailer_length || null;   // only the trailer limit says a fifth wheel fits
           return {
             name: s.name || String(s.id), loop: s.loop_name || '', maxFt,
-            open: !st ? null : st.every(x => x === 'available') ? true : st.some(x => x !== 'available' && x !== 'unknown') ? false : null,   // a night with no data is unknown, not full fcfs: st ? st.some(x => x === 'first-come-first-serve') : false,
+            // Campflare statuses (docs-v2.campflare.com, checked 2026-12-16): available, reserved, closed, first-come-first-serve, not-yet-released, unknown.
+            // Full only when a night is reserved or closed. Walk-up, not released yet and missing nights stay unknown.
+            open: !st ? null : st.some(x => /^(reserved|closed)$/i.test(x)) ? false : st.every(x => x === 'available') ? true : null, fcfs: st ? st.some(x => x === 'first-come-first-serve') : false,
             fits: maxFt ? maxFt >= rig.trailerFt : null, pullThrough: !!s.pull_through, hookups: [s.electric_hookups && 'Power', s.water_hookups && 'Water', s.sewer_hookups && 'Sewer'].filter(Boolean), url: s.reservation_url || c.cf.reservation_url || '',
           };
         });
@@ -55,7 +57,7 @@
         let id = c.cf?.connections?.ridb_facility_id || rgIdFrom(c.site);
         if (!id) {
           const m = await H.call(`/rg/match?lat=${c.lat}&lon=${c.lon}&name=${encodeURIComponent(c.name)}`);
-          if (!m.id) return { source: 'Recreation.gov', none: true, note: 'Not on Recreation.gov. It may be first come, first served.' };
+          if (!m.id) return { source: 'Recreation.gov', none: true, note: 'No unique nearby Recreation.gov match. Check the park directly.' };
           id = m.id;
         }
         const d = await H.call(`/rg/campground/${id}?start=${stay.start}&nights=${stay.nights}&len=${rig.trailerFt}`);
