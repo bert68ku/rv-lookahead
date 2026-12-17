@@ -146,7 +146,7 @@ td.nw{white-space:nowrap}
 </head>
 <body>
 <header>
-  <h1>RV Lookahead</h1><small style="opacity:.7">v34</small>
+  <h1>RV Lookahead</h1><small style="opacity:.7">v35</small>
   <div class="rig" id="rigLine">Rig settings loading</div>
   <button type="button" id="openSet">Settings</button>
 </header>
@@ -210,6 +210,7 @@ td.nw{white-space:nowrap}
       <div style="flex:0 1 120px"><label for="stayN">Nights</label><select id="stayN"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>7</option></select></div>
     </div>
     <div class="busy" id="busy2" hidden role="status" aria-live="polite"><i></i><span></span></div>
+    <div class="row" style="margin-bottom:10px;align-items:center"><button type="button" id="sooner" aria-pressed="false">Stop sooner</button><span class="note" id="soonerNote"></span></div>
     <div id="best"></div>
     <div class="tabs" id="tabs"></div>
     <div id="list"></div>
@@ -304,8 +305,9 @@ td.nw{white-space:nowrap}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=34"></script>
-<script src="providers.js?v=34"></script>
-<script src="app.js?v=34"></script>
+<script src="core.js?v=35"></script>
+<script src="providers.js?v=35"></script>
+<script src="stops.js?v=35"></script>
+<script src="app.js?v=35"></script>
 </body>
 </html>
