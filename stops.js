@@ -37,7 +37,7 @@
     // A weather alert in effect at this place when you arrive: Extreme rules the place out, Severe is a caution. ctx.alert: {event, severity} | null
     if (ctx.today && ctx.alert) { const l = ctx.alert.severity === 'Extreme' ? 2 : 1; if (!wx || l >= wx.level) wx = { level: l, notes: [ctx.alert.event + ' in effect there'] }; }
     return { id: r.id, r, future: !ctx.today, fitState: ev.fit.state, fitNote: ev.fit.note, live: ev.live, offMi: r.offMi,
-      detourMin: d && d.min != null ? d.min : null, critOnWayIn: d && d.min != null ? d.crit : null,
+      detourMin: d && d.min != null ? d.min : null, totalMin: r.hrs != null ? r.hrs * 60 + (d && d.min != null ? d.min : 0) : null, critOnWayIn: d && d.min != null ? d.crit : null,
       wxLevel: wx ? wx.level : null, wxNote: wx ? wx.notes.join(', ') : '',
       hookups: ['Power', 'Water', 'Sewer'].filter(x => am.includes(x)).length, pull: am.includes('Pull-through'),
       sunMin: ctx.today && ctx.sun ? ctx.sun.min : null };
@@ -88,13 +88,26 @@
   // Where you are on the route. A plain "nearest point" can jump to the wrong pass when a route doubles back or runs beside itself,
   // so first look only near the last known position (a little behind, up to aheadM in front). Fall back to the whole route when that fails.
   // Returns {index, meters, off: true when more than 5 km from the route}
-  function progress(coords, dist, here, last, aheadM = 15000) {
+  // Rules, in order: (1) with a GPS heading, ignore route points that run the other way; (2) forward beats backward unless
+  // backward is clearly closer (more than 50 m), so a tie on a road driven twice never walks you back down the first pass;
+  // (3) among forward points, take the earliest one that is as close as the best (within 25 m), so you are not thrown ahead to the return leg.
+  // opt: {aheadM, heading (degrees, only when moving) | null}
+  function progress(coords, dist, here, last, opt) {
+    const o = typeof opt === 'number' ? { aheadM: opt } : opt || {}, aheadM = o.aheadM || 15000;
     if (last != null && last >= 0 && last < coords.length) {
       let a = last, z = last;
       while (a > 0 && dist[last] - dist[a - 1] <= 500) a--;
       while (z < coords.length - 1 && dist[z + 1] - dist[last] <= aheadM) z++;
-      const n = C.nearestIndex(coords, here, a, z);
-      if (n.meters <= 1500) return { index: n.index, meters: n.meters, off: false };
+      const way = i => { const j = Math.min(i, coords.length - 2); return C.bearing(coords[j], coords[j + 1]); };
+      const turn = (x, y) => Math.abs(((x - y + 540) % 360) - 180);
+      let cand = [];
+      for (let i = a; i <= z; i++) cand.push({ i, d: C.hav(coords[i], here) });
+      if (o.heading != null && isFinite(o.heading) && coords.length > 1) { const same = cand.filter(c => turn(way(c.i), o.heading) <= 90); if (same.some(c => c.d <= 1500)) cand = same; }
+      const min = xs => xs.reduce((m, c) => !m || c.d < m.d ? c : m, null);
+      const fwdAll = cand.filter(c => c.i >= last), fb = min(fwdAll), back = min(cand.filter(c => c.i < last));
+      const fwd = fb && fwdAll.find(c => c.d <= fb.d + 25);
+      const pick = fwd && (!back || back.d >= fwd.d - 50) ? fwd : back || fwd;
+      if (pick && pick.d <= 1500) return { index: pick.i, meters: pick.d, off: false };
     }
     const g = C.nearestIndex(coords, here);
     return { index: g.index, meters: g.meters, off: g.meters >= 5000 };
@@ -124,6 +137,7 @@
       failed: ['Search failed', 'The campground search did not finish. Open Camps and tap Refresh', 'bad'],
       idle: ['Not searched', 'Open Camps and tap Refresh to look for places', 'unk'],
       stale: ['Plan again', 'The rig or trip changed after this route was planned', 'warn'],
+      off: ['Off route', 'You are more than 3 miles from this route, so stops cannot be judged. Plan the route again from here', 'warn'],
       near: ['Almost there', 'The destination is closer than the hours you look ahead', 'ink'] }[s.state];
     rows.push(msg ? { k: 'stop', label: when, big: msg[0], small: msg[1], tone: msg[2] }
       : { k: 'stop', label: when + (s.confirmed ? ': best stop' : ': possible stop (not confirmed)'), big: '#' + s.num + ' ' + s.name,
