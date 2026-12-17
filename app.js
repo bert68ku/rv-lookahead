@@ -1,6 +1,6 @@
 {
 'use strict';
-const C = window.RVCore;
+const C = window.RVCore, ST = window.RVStops;
 const P = window.RVProviders;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,7 +35,10 @@ const rig = () => ({ heightFt: +S.heightFt, widthFt: +S.widthFt, trailerFt: +S.t
 const rigKey = r => r ? [r.heightFt, r.widthFt, r.trailerFt, r.totalFt, r.weightLb, r.hazmat ? 1 : 0].join('|') : '';
 const routeStale = () => !!(route && rigKey(route.rig) !== rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })));
 const pace = () => 1 + (+S.pacePct || 0) / 100;
-const hoursList = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
+let sooner = false;   // Stop sooner: look at the next 2 hours instead of the usual hours ahead
+const bandsNow = () => sooner ? ST.SOONER.map(b => ({ ...b })) : C.makeBands(userHours());
+const hoursList = () => sooner ? ST.SOONER.map(b => b.h) : userHours();
+const userHours = () => String(S.hours).split(/[ ,]+/).map(Number).filter(h => h > 0 && h < 24).slice(0, 4);
 // Busy bar: shows what is running right now, in both the trip card and the results card.
 let busyT0 = 0, busyMsg = '', busyTick = null;
 const busyPaint = () => {
@@ -114,10 +117,10 @@ function drawBands(si) {
   lyr.bands.clearLayers();
   if (!route) return;
   const t0 = route.time[si];
-  C.makeBands(hoursList()).forEach((b, k) => {
+  bandsNow().forEach((b, k) => {
     const a = C.indexAtTime(route.time, t0 + b.lo * 3600 / pace());
     const z = C.indexAtTime(route.time, t0 + b.hi * 3600 / pace());
-    if (z > a) L.polyline(route.coords.slice(a, z + 1).map(ll), { color: BAND.color, weight: 13, opacity: BAND.op[Math.min(k, 3)], lineCap: 'butt', pane: 'p-bands' }).bindTooltip(b.h + ' h ahead').addTo(lyr.bands);
+    if (z > a) L.polyline(route.coords.slice(a, z + 1).map(ll), { color: BAND.color, weight: 13, opacity: BAND.op[Math.min(k, 3)], lineCap: 'butt', pane: 'p-bands' }).bindTooltip(ST.bandLabel(b.h) + ' ahead').addTo(lyr.bands);
   });
 }
 
@@ -322,10 +325,10 @@ async function searchCamps() {
   renderList();
   if (routeStale()) { summary(); busy(''); return; }
   const si = startIndex();
-  const bands = C.makeBands(hoursList());
+  const bands = bandsNow();
   const win = C.windowIndices(route.time, si, bands, pace());
   drawBands(si); summary();
-  if (win.b <= win.a) { status('You are within ' + hoursList()[0] + ' hours of the destination. Nothing further to look ahead at.'); results = []; renderList(); return; }
+  if (win.b <= win.a) { status(sooner ? 'You are almost at the destination. Nothing further to look ahead at.' : 'You are within ' + hoursList()[0] + ' hours of the destination. Nothing further to look ahead at.'); results = []; renderList(); return; }
   const pts = C.sample(route.coords, win.a, win.b, 3000);
   const miles = Math.round((route.dist[win.b] - route.dist[win.a]) / C.MI);
   status('Looking for campgrounds along ' + miles + ' miles of route...');
@@ -393,25 +396,7 @@ async function liveSearch(si, bands, win, version) {
   }).filter(Boolean);
 }
 
-function mergeLive(osm, live) {
-  // Merge only when it is clearly the same place: same distinctive name, within 600 m, and no second candidate.
-  // A missed merge shows a duplicate. A wrong merge would hide a campground, so we prefer the duplicate.
-  const key = n => String(n || '').toLowerCase().split(/[^a-z0-9]+/)
-    .filter(w => w && !/^(the|cg|campground|campgrounds|camping|rv|park|resort|recreation|area|state|national|lake|unnamed)$/.test(w)).join(' ');
-  const near = (a, b) => key(a.name) && key(a.name) === key(b.name) && C.hav([a.lon, a.lat], [b.lon, b.lat]) <= 600;
-  const merged = new Set();
-  for (const l of live) {
-    const matches = osm.filter(o => near(l, o));
-    if (matches.length !== 1 || live.filter(x => near(x, matches[0])).length !== 1) continue;
-    const o = matches[0];
-    if (['no', 'short'].includes(o.fit.state)) { l.fit = o.fit; l.live = false; }   // a posted limit on the map still wins
-    merged.add(o); l.osm = o;
-    if (!l.tags.website) l.tags.website = o.tags.website;
-  }
-  const rest = osm.filter(o => !merged.has(o));
-  const rank = { fits: 0, tight: 1, unknown: 2, short: 3, no: 4 };
-  return [...live, ...rest].sort((x, y) => x.band - y.band || (y.live === true) - (x.live === true) || rank[x.fit.state] - rank[y.fit.state] || x.offMi - y.offMi);
-}
+const mergeLive = ST.mergeLive;
 
 function etaText(hrs) {
   const d = new Date(Date.now() + hrs * 3600e3);
@@ -430,7 +415,7 @@ function renderList() {
   const bands = hoursList();
   $('tabs').innerHTML = bands.map(h => {
     const n = shown.filter(r => r.band === h).length;
-    return `<button type="button" data-h="${h}" aria-pressed="${h === curBand}">${h} h<small>${n} found, ~${etaText(h)}</small></button>`;
+    return `<button type="button" data-h="${h}" aria-pressed="${h === curBand}">${ST.bandLabel(h)}<small>${n} found, ~${etaText(h)}</small></button>`;
   }).join('');
   const list = shown.filter(r => r.band === curBand);
   lastShown = shown; renderBest();
@@ -463,7 +448,7 @@ function renderList() {
   const si = startIndex();
   const mid = route.coords[C.indexAtTime(route.time, route.time[si] + curBand * 3600 / pace())];
   const at = `${mid[1].toFixed(4)},${mid[0].toFixed(4)}`;
-  $('more').innerHTML = `<b>Also check near the ${esc(curBand)} h mark</b><div class="links" style="margin-top:4px">
+  $('more').innerHTML = `<b>Also check near the ${esc(ST.bandLabel(curBand))} mark</b><div class="links" style="margin-top:4px">
     <a href="https://www.google.com/maps/search/rv+park/@${at},10z" target="_blank" rel="noopener">RV parks (Google)</a>
     <a href="https://www.google.com/maps/search/KOA/@${at},9z" target="_blank" rel="noopener">KOA (Google)</a>
     <a href="https://www.google.com/maps/search/state+park+campground/@${at},9z" target="_blank" rel="noopener">State parks (Google)</a>
@@ -1089,7 +1074,7 @@ async function fuelPrices() {
 
 // ---------- Arrive before dark, drive-in time, recommended stop ----------
 // Keyed by everything the answer depends on: this route, where you leave it, the rig, the pace. A new route or rig never reuses an old answer.
-const dkey = r => [r.id, route && route.planned, r.routeIdx, rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })), pace()].join('~');
+const dkey = r => ST.detourKey({ id: r.id, planned: route && route.planned, routeIdx: r.routeIdx, rigKey: rigKey(Object.assign(rig(), { hazmat: !!S.hazmat })), pace: pace() });
 const detours = {};   // campground id -> {loading} | {error} | {min, mi, crit, caution, source}
 // The one arrival time used everywhere: drive time to the turn-off plus the drive in once it has been checked.
 // For a stay on a later date the app does not know when you will leave, so it shows no clock time, sunset or weather.
@@ -1143,15 +1128,7 @@ $('resCard').addEventListener('click', async e => {
   const p = checkDetour(r); renderList(); await p; renderList();
 });
 let autoDin = '';   // one automatic drive-in check per recommended place, so it cannot loop
-function candOf(r) {
-  const d = detours[dkey(r)], s = sunInfo(r);
-  let wx = null;
-  if (stayToday() && wxRows && wxRows.length) wx = wxRows.reduce((m, x) => Math.abs(x.p.idx - r.routeIdx) < Math.abs(m.p.idx - r.routeIdx) ? x : m);
-  const am = r.amen || [];
-  return { id: r.id, r, future: !stayToday(), fitState: evidence(r).fit.state, fitNote: evidence(r).fit.note, live: evidence(r).live, offMi: r.offMi,
-    detourMin: d && d.min != null ? d.min : null, critOnWayIn: d && d.min != null ? d.crit : null,
-    wxLevel: wx ? wx.level : null, wxNote: wx ? wx.notes.join(', ') : '', hookups: ['Power', 'Water', 'Sewer'].filter(x => am.includes(x)).length, pull: am.includes('Pull-through'), sunMin: s ? s.min : null };
-}
+const candOf = r => ST.candidate(r, { report: reports[r.id], detour: detours[dkey(r)], wxRows, sun: sunInfo(r), today: stayToday() });
 let lastShown = [];
 function renderBest() {
   const shown = lastShown, el = $('best'); if (!el) return;
@@ -1163,12 +1140,18 @@ function renderBest() {
   const alt = ranked.slice(1, 3).map((x, i) => `<button type="button" class="alt" data-id="${esc(x.r.id)}"><b>${i + 2}. #${x.r.num} ${esc(x.r.name)}</b><small>${C.fmtHrs(x.r.hrs)} ahead · ${x.live === true ? '✓ open site confirmed' : '? availability unknown'} · ${x.fitState === 'unknown' ? '? length not posted' : esc(x.fitNote || '')}${x.sunMin != null && x.sunMin < 0 ? ' · ! after dark' : ''}</small></button>`).join('');
   el.innerHTML = `<div class="bx"><div class="kick">${proof ? 'Best overnight stop' : 'Possible stop (not confirmed)'}</div>
     <h3><span class="num" style="background:${FITCOL[r.fit.state]}">#${r.num}</span> ${esc(r.name)}</h3>
-    <div class="meta"><span>${r.band} h tab</span><span>${C.fmtHrs(r.hrs)} ahead, ${arriveText(r)}</span><span>${esc(r.kind)}</span></div>
+    <div class="meta"><span>${ST.bandLabel(r.band)} tab</span><span>${C.fmtHrs(r.hrs)} ahead, ${arriveText(r)}</span><span>${esc(r.kind)}</span></div>
     <ul class="why">${top.why.map(w => `<li class="${w[0]}">${esc(w[1])}</li>`).join('')}</ul>
     <button type="button" class="alt go" data-id="${esc(r.id)}">Show it in the list</button>
     ${alt ? '<p style="margin:10px 0 4px"><b>Backups, in order</b></p>' + alt : ''}
     <p class="note" style="margin:8px 0 0">Picked from ${ranked.length} place${ranked.length > 1 ? 's' : ''} that passed the checks. Confirmed open sites rank above unknown ones. ✓ confirmed, ! caution, ? unknown.</p></div>`;
 }
+function soonerUi() {
+  const b = $('sooner'); if (!b) return;
+  b.setAttribute('aria-pressed', sooner); b.textContent = sooner ? 'Back to ' + userHours().join(', ') + ' hours ahead' : 'Stop sooner';
+  $('soonerNote').textContent = sooner ? 'Showing places in the next 2 hours.' : '';
+}
+$('sooner').addEventListener('click', () => { sooner = !sooner; curBand = null; soonerUi(); if (route) { showView('camps'); searchCamps(); } });
 $('best').addEventListener('click', e => {
   const b = e.target.closest('button.alt'); if (!b) return;
   const r = results.find(x => x.id === b.dataset.id); if (!r) return;
@@ -1193,16 +1176,14 @@ function fuelPlan() {
     const lim = route.dist[si] + f.toReserveMi * C.MI;
     let k = si; while (k < end && route.dist[k + 1] <= lim) k++;
     const hrs = (route.time[k] - route.time[si]) * pace() / 3600;
-    const diesel = pois.filter(p => (p.kind === 'truck' || p.kind === 'fuel') && p.idx >= si).map(p => ({ p, st: (s => s === 'yes' ? 'yes' : s === 'no' ? 'no' : p.kind === 'truck' ? 'likely' : 'unknown')(NEED.diesel.st(p.t || {})) }));   // yes = listed in map data, likely = truck stop that does not list it
-    // Reachable means the route miles to its exit plus the miles off the route still fit inside the range to reserve.
-    const before = diesel.filter(x => x.st !== 'no' && route.dist[x.p.idx] + (x.p.off || 0) * C.MI <= lim).sort((x, y) => y.p.idx - x.p.idx);
-    const sure = before.filter(x => x.st !== 'unknown').slice(0, 4);
+    const fs = ST.fuelStops(pois, { si, limit: lim, dist: route.dist, dieselState: p => NEED.diesel.st(p.t || {}) });
+    const sure = fs.sure;
     body = f.toReserveMi >= leftMi
       ? `<b class="big ok">You can reach the destination above your ${+S.reservePct || 0}% reserve.</b><p class="note">Range to reserve about ${Math.round(f.toReserveMi)} mi, ${Math.round(leftMi)} mi to go. Based on the ${fn.pct}% you entered${fn.atDist < route.dist[si] ? ' and the miles driven since' : ''}.</p>`
       : `<b class="big ${f.toReserveMi < 50 ? 'bad' : 'warn'}">Fill up within ${Math.round(f.toReserveMi)} mi, by about ${etaText(hrs)}.</b>
         <p class="note">That is where you reach your ${+S.reservePct || 0}% reserve (empty about ${Math.round(f.toEmptyMi)} mi). Based on the ${fn.pct}% you entered, ${+S.tankGal} gal and ${+S.mpg} mpg. Wind, hills and speed change this.</p>` +
         (sure.length ? `<p><b>Diesel stops before that point.</b> <span class="note">Miles off the route are straight-line, so the real drive is longer. Check access for your rig.</span></p><div class="rows">${sure.map(x => `<div class="r" data-n="${pois.indexOf(x.p)}"><div class="t"><b>${etaText(x.p.hrs)}</b><small>mile ${Math.round(x.p.mi)}</small></div><div class="m"><b>${esc(x.p.name)}</b><small>${x.st === 'yes' ? '🟢 Diesel listed' : '🟡 Diesel likely, not listed'} · ${POI[x.p.kind].label}${x.p.off != null && x.p.off >= 0.3 ? ' · ' + x.p.off.toFixed(1) + ' mi off route' : ' · on route'}</small></div></div>`).join('')}</div>`
-          : before.length ? `<p class="note"><b>No stop with diesel confirmed before that point.</b> ${before.length} fuel stop${before.length > 1 ? 's' : ''} there do not list their fuel types (unknown, not "no diesel"). Check the Stops list.</p>`
+          : fs.any ? `<p class="note"><b>No stop with diesel listed or likely before that point.</b> ${fs.unknownCount} fuel stop${fs.unknownCount > 1 ? 's' : ''} there do not list their fuel types (unknown, not "no diesel"). Check the Stops list.</p>`
           : `<p class="note err"><b>No fuel stop found before that point in the stops loaded so far.</b> Set Stops to "Whole route" or fill up now. Missing map data is possible.</p>`);
   }
   const full = Math.round(+S.tankGal * (100 - (+S.reservePct || 0)) / 100 * +S.mpg);
@@ -1301,7 +1282,7 @@ $('openSet').addEventListener('click', () => {
 $('setForm').addEventListener('submit', e => {
   if (e.submitter && e.submitter.value !== 'save') return;
   for (const [id, k] of Object.entries(F)) { const v = $(id).value.replace(/\s+/g, k === 'hours' ? ' ' : '').trim(); S[k] = ['key', 'hours', 'helperUrl', 'appToken'].includes(k) ? v : (v === '' ? DEF[k] : +v); }
-  if (!hoursList().length) S.hours = DEF.hours;
+  if (!userHours().length) S.hours = DEF.hours;
   S.hazmat = $('sHaz').checked; S.hide = $('sHide').checked;
   invalidateStops();
   if (route) renderList();

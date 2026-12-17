@@ -31,15 +31,31 @@ the helper as encrypted Cloudflare secrets.
 1. Keys (free):
    - Recreation.gov RIDB: https://ridb.recreation.gov/ (sign up, Profile, API key).
    - Campflare: email contact@campflare.com and ask for a personal (non-commercial) key. Free for individuals, invite only.
-2. Create a free Cloudflare account, then **Workers & Pages, Create, Worker**. Name it `rv-lookahead`. Deploy, then **Edit code**, replace everything with `worker/worker.js`, Deploy.
-3. **Settings, Variables and Secrets**:
-   - Secret `RIDB_KEY`, secret `CAMPFLARE_KEY` (when you have it), secret `ORS_KEY` (lets you drop the key from the phone).
-   - Secret `APP_TOKEN`: any long random string.
-   - Text variable `ALLOWED_ORIGIN` = `https://bert68ku.github.io`
+2. Deploy with the command line (the dashboard editor cannot be used: the helper is two files, `worker.js` and `flexpoly.js`):
+   `cd worker && npx wrangler deploy`
+3. Add secrets, one at a time, with `npx wrangler secret put NAME`:
+   - `APP_TOKEN`: any long random string. Required.
+   - `ORS_KEY`: backup routing, and lets you drop the key from the phone.
+   - `HERE_KEY`: truck routing with restriction notices (free Base Plan).
+   - `TOMTOM_KEY`: traffic, closures and stops along the route.
+   - `CAMPFLARE_KEY`: live availability and site lengths.
+   - `EIA_KEY`: weekly diesel averages for the fuel plan.
+   - `RIDB_KEY`: optional, Recreation.gov site lists.
 4. In the app's Settings, fill **Helper URL** (`https://rv-lookahead.<you>.workers.dev`) and **Helper app token**.
-   The header then says "Live availability on".
+5. After any change under `worker/`, run `git pull` and `npx wrangler deploy` again. The web app updates on its own; the helper does not.
 
-Command-line alternative: `cd worker && npx wrangler deploy`, then `npx wrangler secret put RIDB_KEY` and so on.
+## What it does now
+- **Route:** HERE truck routing for your height, length, weight and propane, with a list of any restriction it could not avoid. OpenRouteService is the backup, and then clearances show as unknown.
+- **Overnight stop:** campgrounds 3, 4 and 5 hours ahead (or the next 2 hours with **Stop sooner**), live availability, fit for your trailer, one recommended stop with two backups and the reasons for each.
+- **Drive in:** a truck-routed check from your route to the campground, on request.
+- **Arrive before dark:** sunset at each campground against your arrival time.
+- **Weather:** wind, crosswind, ice and NWS alerts timed to when you get there, radar and a forecast slider.
+- **Traffic:** delays and closed roads on the next 8 hours of route.
+- **Stops:** truck stops, fuel, rest areas, dump, propane and food, with must-have filters.
+- **Fuel plan:** range to your reserve, where to fill up, rough trip cost.
+- **Trip planner:** several stops with nights at each.
+
+Everything marks **unknown** separately from **confirmed**. Nothing here is a guarantee: obey posted signs.
 
 ## Limits worth knowing
 - Low clearances: only as good as OpenStreetMap `maxheight` tags. Back roads are patchy.
@@ -49,4 +65,9 @@ Command-line alternative: `cd worker && npx wrangler deploy`, then `npx wrangler
 - A site's posted length is the pad length. Check slope, trees and turn radius on the park map before booking.
 
 ## Tests
-`node test/core.test.js` (route timeline, bands, fit parsing) and `node test/worker.test.mjs` (helper, mocked sources).
+`npm test` is not needed. With Node 20 or newer:
+- `node test/core.test.js` route timeline, bands, fit parsing, sunset, ranking, fuel math
+- `node test/worker.test.mjs` the helper, with mocked sources
+- `node --test test/review.test.mjs test/handoff.test.mjs` hand-offs between features (site check to pick, route change to drive-in, stops to fuel plan)
+
+All tests use mocked data. They do not call live services. GitHub runs them on every push (`.github/workflows/test.yml`).
