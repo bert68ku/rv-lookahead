@@ -58,6 +58,30 @@
   const SOONER = [{ h: 0.5, lo: 0, hi: 0.75 }, { h: 1, lo: 0.75, hi: 1.25 }, { h: 1.5, lo: 1.25, hi: 1.75 }, { h: 2, lo: 1.75, hi: 2.25 }];
   const bandLabel = h => h < 1 ? Math.round(h * 60) + ' min' : Number.isInteger(h) ? h + ' h' : Math.floor(h) + ' h ' + Math.round((h % 1) * 60) + ' m';
 
-  const api = { nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
+  // The driving dashboard: four plain answers built from what the other features know.
+  // d: {leftH, leftMi, arriveText, fuel: null | {setup:false} | {level:false} | {toReserveMi, reach:bool, byText}, concern: {text, tag, l}|null, loading: [..],
+  //     stop: null | {state:'searching'|'none'} | {num, name, aheadText, arriveText, sunMin, confirmed}}
+  function dashboard(d) {
+    const rows = [];
+    rows.push({ k: 'drive', label: 'Left to drive', big: C.fmtHrs(d.leftH), small: Math.round(d.leftMi) + ' mi · arrive ' + d.arriveText, tone: 'ink' });
+    const f = d.fuel;
+    rows.push(!f || f.setup === false ? { k: 'fuel', label: 'Fuel', big: 'Not set up', small: 'Add tank size and towing MPG in Settings', tone: 'unk' }
+      : f.level === false ? { k: 'fuel', label: 'Fuel', big: 'Tank level?', small: 'Tap Find fuel and enter your tank level', tone: 'unk' }
+      : f.reach ? { k: 'fuel', label: 'Fuel range to reserve', big: Math.round(f.toReserveMi) + ' mi', small: 'Enough to reach the destination above your reserve', tone: 'ok' }
+      : { k: 'fuel', label: 'Fuel range to reserve', big: Math.round(f.toReserveMi) + ' mi', small: 'Fill up by about ' + f.byText, tone: f.toReserveMi < 50 ? 'bad' : 'warn' });
+    const c = d.concern;
+    rows.push(c ? { k: 'concern', label: 'Next concern', big: c.tag, small: c.text, tone: c.l === 2 ? 'bad' : 'warn' }
+      : d.loading && d.loading.length ? { k: 'concern', label: 'Next concern', big: 'Checking...', small: 'Still loading: ' + d.loading.join(', '), tone: 'unk' }
+      : { k: 'concern', label: 'Next concern', big: 'Nothing flagged', small: 'Weather, traffic and restrictions checked. Not a guarantee', tone: 'ok' });
+    const s = d.stop;
+    rows.push(!s || s.state === 'searching' ? { k: 'stop', label: 'Tonight', big: 'Searching...', small: 'Looking for places that fit', tone: 'unk' }
+      : s.state === 'none' ? { k: 'stop', label: 'Tonight', big: 'No pick yet', small: 'Nothing passed the checks. Open Camps or tap Stop sooner', tone: 'warn' }
+      : { k: 'stop', label: s.confirmed ? 'Tonight: best stop' : 'Tonight: possible stop (not confirmed)', big: '#' + s.num + ' ' + s.name,
+          small: s.aheadText + ' · ' + s.arriveText + (s.sunMin == null ? '' : s.sunMin >= 0 ? ' · ' + C.fmtMin(s.sunMin) + ' before sunset' : ' · ' + C.fmtMin(-s.sunMin) + ' AFTER sunset'),
+          tone: !s.confirmed ? 'unk' : s.sunMin != null && s.sunMin < 0 ? 'warn' : 'ok' });
+    return rows;
+  }
+
+  const api = { dashboard, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVStops = api;
 })(this);
