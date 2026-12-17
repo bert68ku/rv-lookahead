@@ -179,7 +179,7 @@ document.addEventListener('click', e => { const l = e.target.closest('a[data-nat
 
 // ---------- Sections (one at a time) and the "what's ahead" strip ----------
 const isPhone = () => matchMedia('(max-width:959px)').matches;
-let view = store.get('view', 'camps');
+let view = store.get('view', 'drive');
 function showView(v) {
   if (!route) return;
   if (v === 'map' && !isPhone()) v = 'camps';
@@ -202,6 +202,7 @@ function wxStretches(rows) {
   }
   return out;
 }
+let nowTop = null, nowWait = [], bestTop = null;
 function renderNow() {
   if (!route) { $('now').hidden = true; return; }
   const it = [];
@@ -210,12 +211,14 @@ function renderNow() {
   for (const s of wxStretches(wxRows || [])) if (s.level) it.push({ l: s.level, hrs: s.a.p.hrs, text: `${etaText(s.a.p.hrs)}, mile ${Math.round(s.a.mi)}: ${s.notes.join(', ')}`, v: 'weather', tag: s.level === 2 ? 'Stop and wait' : 'Caution' });
   for (const o of trafficOut || []) if (o.mag >= 2) it.push({ l: o.mag >= 3 ? 2 : 1, hrs: o.hrs, text: `${etaText(o.hrs)}: ${o.closed ? 'ROAD CLOSED, ' : ''}${o.road || 'On route'}, ${o.desc}`, v: 'roads', tag: o.closed ? 'Road closed' : o.mag >= 3 ? 'Major delay' : 'Moderate delay' });
   it.sort((x, y) => y.l - x.l || x.hrs - y.hrs);
+  nowTop = it[0] || null;
   const wait = [wxRows ? '' : 'weather', trafficOut ? '' : (helperOn() && P.helper.caps.tomtom ? 'traffic' : '')].filter(Boolean);
   $('now').hidden = false;
   $('now').innerHTML = '<h2>What\'s ahead</h2>' + (it.length
     ? it.slice(0, 3).map(x => `<button type="button" class="h l${x.l}" data-v="${x.v}"><span>${esc(x.text)}</span><i>${x.tag} ›</i></button>`).join('') + (it.length > 3 ? `<p class="note">Plus ${it.length - 3} more flagged. See Weather and Route.</p>` : '')
     : `<button type="button" class="h l0" data-v="weather"><span>Nothing flagged in weather, traffic or route restrictions.</span><i>Not a guarantee ›</i></button>`) +
     (wait.length ? `<p class="note">Still loading: ${wait.join(', ')}.</p>` : '');
+  nowWait = wait; renderDrive();
 }
 $('now').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) { showView(b.dataset.v); $('secnav').scrollIntoView({ block: 'start', behavior: 'smooth' }); } });
 $('tripEdit').addEventListener('click', () => { tripOpen = !tripOpen; $('tripForm').hidden = !tripOpen; $('tripCard').classList.toggle('done', !tripOpen); $('tripEdit').textContent = tripOpen ? 'Close' : 'Edit'; });
@@ -1133,6 +1136,7 @@ let lastShown = [];
 function renderBest() {
   const shown = lastShown, el = $('best'); if (!el) return;
   const ranked = C.rankStops(shown.map(candOf), { duskMin: +S.duskMin || 0 });
+  bestTop = ranked[0] || (shown.length ? { none: true } : null); renderDrive();
   if (!ranked.length) { el.innerHTML = shown.length ? '<div class="bx"><div class="kick">No recommended stop</div><p class="note" style="margin:4px 0 0">Every place found is known to be too short, confirmed full, has a restriction on the drive in, or sits in stop-and-wait weather. Check the list below, or widen the search in Settings.</p></div>' : ''; return; }
   const top = ranked[0], r = top.r;
   if (autoDin !== dkey(r) && !detours[dkey(r)]) { autoDin = dkey(r); checkDetour(r).then(renderList); }
@@ -1159,9 +1163,39 @@ $('best').addEventListener('click', e => {
   const c = document.querySelector(`.camp[data-id="${CSS.escape(r.id)}"]`); c && c.scrollIntoView({ block: 'center', behavior: 'smooth' });
 });
 
+// ---------- Driving dashboard ----------
+function renderDrive() {
+  const el = $('drive'); if (!el || !route) return;
+  const si = startIndex(), n = route.coords.length - 1;
+  const leftMi = (route.dist[n] - route.dist[si]) / C.MI, leftH = (route.time[n] - route.time[si]) * pace() / 3600;
+  let fuel = { setup: false };
+  if (+S.tankGal > 0 && +S.mpg > 0) {
+    const fn = store.get('fuelNow', null);
+    if (!fn || fn.route !== route.planned) fuel = { level: false };
+    else {
+      const f = C.fuelRange({ tankGal: +S.tankGal, mpg: +S.mpg, pct: fn.pct, reservePct: +S.reservePct || 0, drivenMi: Math.max(0, (route.dist[si] - fn.atDist) / C.MI) });
+      const lim = route.dist[si] + f.toReserveMi * C.MI; let k = si; while (k < n && route.dist[k + 1] <= lim) k++;
+      fuel = { toReserveMi: f.toReserveMi, reach: f.toReserveMi >= leftMi, byText: etaText((route.time[k] - route.time[si]) * pace() / 3600) };
+    }
+  }
+  let stop = { state: 'searching' };
+  if (bestTop && bestTop.none) stop = { state: 'none' };
+  else if (bestTop) { const r = bestTop.r; stop = { num: r.num, name: r.name, aheadText: C.fmtHrs(r.hrs) + ' ahead', arriveText: arriveText(r), sunMin: bestTop.sunMin, confirmed: bestTop.live === true && bestTop.fitState !== 'unknown' && bestTop.critOnWayIn === 0 }; }
+  const rows = ST.dashboard({ leftH, leftMi, arriveText: '~' + etaText(leftH), fuel, concern: nowTop, loading: nowWait, stop });
+  const go = { drive: 'roads', fuel: 'stops', concern: nowTop ? nowTop.v : 'weather', stop: 'camps' };
+  el.innerHTML = rows.map(r => `<button type="button" class="dr t-${r.tone}" data-v="${go[r.k]}"><small>${esc(r.label)}</small><b>${esc(r.big)}</b><span>${esc(r.small)}</span></button>`).join('') +
+    `<div class="dact"><button type="button" data-v="camps" class="pri">View stop</button><button type="button" data-v="stops">Find fuel</button><button type="button" id="soonerD" aria-pressed="${sooner}">${sooner ? 'Usual hours' : 'Stop sooner'}</button></div>`;
+}
+$('drive').addEventListener('click', e => {
+  if (e.target.closest('#soonerD')) { $('sooner').click(); return; }
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  showView(b.dataset.v); $('secnav').scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
+
 // ---------- Fuel plan ----------
 let dieselUS = null;   // latest EIA U.S. average, filled by fuelPrices()
 function fuelPlan() {
+  renderDrive();
   const el = $('fuelPlan'); if (!el || !route) return;
   if (!(+S.tankGal > 0 && +S.mpg > 0)) { el.innerHTML = '<p class="note">Add your <b>fuel tank size</b> and <b>MPG while towing</b> in Settings to get a fill-up point, the last diesel stops before it, and a trip fuel cost.</p>'; return; }
   const si = startIndex(), end = route.coords.length - 1, leftMi = (route.dist[end] - route.dist[si]) / C.MI;

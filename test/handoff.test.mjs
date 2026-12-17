@@ -72,3 +72,19 @@ test('stop sooner: bands cover the next two hours with no gap or overlap', () =>
   for (let i = 1; i < b.length; i++) assert.equal(b[i].lo, b[i - 1].hi);
   assert.deepEqual(b.map(x => ST.bandLabel(x.h)), ['30 min', '1 h', '1 h 30 m', '2 h']);
 });
+
+test('dashboard: unknown never reads as good, and each row follows its source', () => {
+  const base = { leftH: 4.2, leftMi: 247, arriveText: '~4:38 PM' };
+  const row = (d, k) => ST.dashboard({ ...base, ...d }).find(r => r.k === k);
+  assert.equal(row({}, 'fuel').tone, 'unk'); assert.equal(row({ fuel: { level: false } }, 'fuel').tone, 'unk');
+  assert.equal(row({ fuel: { toReserveMi: 40, reach: false, byText: '2:10 PM' } }, 'fuel').tone, 'bad');
+  assert.equal(row({ fuel: { toReserveMi: 300, reach: true } }, 'fuel').tone, 'ok');
+  assert.equal(row({ loading: ['weather'] }, 'concern').tone, 'unk', 'still loading is not "nothing flagged"');
+  assert.equal(row({ loading: [] }, 'concern').big, 'Nothing flagged');
+  assert.equal(row({ concern: { text: 'I-70 closed', tag: 'Road closed', l: 2 } }, 'concern').tone, 'bad');
+  assert.equal(row({}, 'stop').big, 'Searching...'); assert.equal(row({ stop: { state: 'none' } }, 'stop').tone, 'warn');
+  const s = { num: 1, name: 'Pine', aheadText: '3 h 00 m ahead', arriveText: '~4:30 PM at the turn-off', sunMin: 90 };
+  assert.equal(row({ stop: { ...s, confirmed: false } }, 'stop').tone, 'unk'); assert.match(row({ stop: { ...s, confirmed: false } }, 'stop').label, /not confirmed/);
+  assert.equal(row({ stop: { ...s, confirmed: true } }, 'stop').tone, 'ok');
+  assert.match(row({ stop: { ...s, confirmed: true, sunMin: -20 } }, 'stop').small, /AFTER sunset/);
+});
