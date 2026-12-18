@@ -15,4 +15,4 @@ jobs:
       - run: node --check app.js && node --check core.js && node --check providers.js && node --check stops.js
       - run: node test/core.test.js
       - run: node test/worker.test.mjs
-      - run: node --test test/review.test.mjs test/handoff.test.mjs
+      - run: node --test test/review.test.mjs test/handoff.test.mjs test/routing-safety.test.mjs

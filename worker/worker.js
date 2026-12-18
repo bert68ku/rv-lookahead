@@ -218,10 +218,12 @@ async function hereRoute(b, env) {
   for (const v of c.slice(1, -1)) sp.append('via', v[1] + ',' + v[0]);
   sp.set('return', 'polyline,summary,actions,instructions');
   // Units: height/width/length in centimeters, weights in kilograms (HERE examples: height=270 is 2.7 m; weights in kg).
-  if (R.height) sp.set('vehicle[height]', Math.round(R.height * 100));
-  if (R.width) sp.set('vehicle[width]', Math.round(R.width * 100));
-  if (R.length) sp.set('vehicle[length]', Math.round(R.length * 100));
-  if (R.weight) { sp.set('vehicle[grossWeight]', Math.round(R.weight * 1000)); sp.set('vehicle[currentWeight]', Math.round(R.weight * 1000)); }
+  // Rounded UP to HERE's whole cm / kg: never tell the router the rig is smaller than it is.
+  const up = x => Math.ceil(x - 1e-6);
+  if (R.height) sp.set('vehicle[height]', up(R.height * 100));
+  if (R.width) sp.set('vehicle[width]', up(R.width * 100));
+  if (R.length) sp.set('vehicle[length]', up(R.length * 100));
+  if (R.weight) { sp.set('vehicle[grossWeight]', up(R.weight * 1000)); sp.set('vehicle[currentWeight]', up(R.weight * 1000)); }
   sp.set('vehicle[trailerCount]', '1');
   sp.set('apiKey', env.HERE_KEY);
   // Avoid dirt roads (avoid[features]=dirtRoad, HERE truck routing docs). If HERE still uses one it sends violatedAvoidDirtRoad.
@@ -234,7 +236,7 @@ async function hereRoute(b, env) {
     sp.set('spans', sv);
     if (h) sp.set('vehicle[shippedHazardousGoods]', h); else sp.delete('vehicle[shippedHazardousGoods]');
     if (dirt) sp.set('avoid[features]', 'dirtRoad'); else sp.delete('avoid[features]');
-    used = { avoidDirt: dirt, hazmat: h, spans: sv };
+    used = { avoidDirt: dirt, hazmat: h, hazmatAsked: hz[0], spans: sv };   // the app warns when hazmat is weaker than asked
     r = await fetch(u);
     j = await r.json().catch(() => ({}));
     if (r.ok) break;
@@ -263,10 +265,13 @@ async function hereRoute(b, env) {
         notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: pts[a], path, endIdx: base + z });
       }
     }
-    for (const n of s.notices || []) if (!notices.some(x => x.title === n.title && x.code === n.code)) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: null, located: false });
+    // Same code and title with different details (two bridges, two limits) are different notices.
+    for (const n of s.notices || []) if (!notices.some(x => x.title === n.title && x.code === n.code && JSON.stringify(x.details || null) === JSON.stringify(n.details || null))) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: null, located: false });
     if (!spans.length) for (const ac of s.actions || []) steps.push({ name: '', instruction: ac.instruction || '', type: 6, way_points: [base + (ac.offset || 0), base + (ac.offset || 0)] });
   }
   for (const n of notices) { if (n.located === undefined) n.located = true; delete n.endIdx; }
+  // Notices HERE attaches to the whole response rather than to a section.
+  for (const n of j.notices || []) notices.push({ code: n.code, severity: n.severity, title: n.title, details: n.details, at: null, located: false, scope: 'route' });
   return { type: 'FeatureCollection', source: 'here', notices, request: used,
     features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: { summary: { distance: dist, duration: dur }, segments: [{ steps }] } }] };
 }
