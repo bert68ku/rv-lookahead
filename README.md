@@ -67,7 +67,7 @@ Everything marks **unknown** separately from **confirmed**. Nothing here is a gu
 ## Share trip summary (v37.2)
 On the Drive view, **Share trip summary** copies one short line of text: destination name, miles left,
 ETA, when it was made, and whether it is based on your position or the plan. Paste it into the
-Home Assistant Plan tab (Trip from phone). It is a manual copy: the app sends nothing anywhere, and the
+Home Assistant Plan tab (Trip from phone). It is a manual copy: the button sends nothing over the network, and the
 text holds no coordinates, route, key or link.
 
 ## Tests
