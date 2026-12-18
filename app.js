@@ -1223,9 +1223,25 @@ function renderDrive() {
   const rows = ST.dashboard({ leftH, leftMi, arriveText: '~' + etaText(leftH), fuel, concern: nowTop, checks: checksNow(), when: stayToday() ? 'Tonight' : new Date(stay.start + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }), stop });
   const go = { drive: 'roads', fuel: 'stops', concern: nowTop ? nowTop.v : 'weather', stop: 'camps' };
   el.innerHTML = rows.map(r => `<button type="button" class="dr t-${r.tone}" data-v="${go[r.k]}"><small>${esc(r.label)}</small><b>${esc(r.big)}</b><span>${esc(r.small)}</span></button>`).join('') +
-    `<div class="dact"><button type="button" data-v="camps" class="pri">View stop</button><button type="button" data-v="stops">Find fuel</button><button type="button" id="soonerD" aria-pressed="${sooner}">${sooner ? 'Usual hours' : 'Stop sooner'}</button></div>`;
+    `<div class="dact"><button type="button" data-v="camps" class="pri">View stop</button><button type="button" data-v="stops">Find fuel</button><button type="button" id="soonerD" aria-pressed="${sooner}">${sooner ? 'Usual hours' : 'Stop sooner'}</button></div>` +
+    `<div class="dshare"><button type="button" id="shareHA">Share trip summary</button><span id="shareMsg" role="status"></span></div>`;
+}
+// Share trip summary: copies a few lines of text (destination, arrival estimate, miles left) for
+// pasting into the rig's Home Assistant Plan tab. Only on this tap. Nothing is sent by the app.
+async function shareTrip() {
+  const msg = t => { const el = $('shareMsg'); if (el) el.textContent = t; };
+  if (!route) return msg('Plan a route first.');
+  const si = startIndex(), n = route.coords.length - 1;
+  const sum = ST.tripSummary({ to: route.to, planned: route.planned, now: Date.now(), live: !!here && !offRoute,
+    leftMi: (route.dist[n] - route.dist[si]) / C.MI, leftH: (route.time[n] - route.time[si]) * pace() / 3600 });
+  if (!sum) return msg('Nothing to share yet: the route has no destination name or distance.');
+  const text = JSON.stringify(sum);
+  try { await navigator.clipboard.writeText(text); return msg('Copied. Paste it into "Trip from phone" on the Plan tab.' + (sum.basis === 'plan' ? ' No GPS fix on the route, so the miles are the whole plan.' : '')); } catch {}
+  try { if (navigator.share) { await navigator.share({ text }); return msg('Shared.'); } } catch {}
+  msg('Could not copy. Select this text and copy it by hand: ' + text);
 }
 $('drive').addEventListener('click', e => {
+  if (e.target.closest('#shareHA')) { shareTrip(); return; }
   if (e.target.closest('#soonerD')) { $('sooner').click(); return; }
   const b = e.target.closest('button[data-v]'); if (!b) return;
   showView(b.dataset.v); $('secnav').scrollIntoView({ block: 'start', behavior: 'smooth' });

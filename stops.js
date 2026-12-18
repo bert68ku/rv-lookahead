@@ -146,6 +146,22 @@
     return rows;
   }
 
-  const api = { dashboard, checkSummary, ahead, progress, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
+  // Trip summary for the rig's Home Assistant dashboard. Bert copies it by hand (Share trip
+  // summary), so nothing is sent anywhere by the app. Words and numbers only: no position, no
+  // track, no keys, no links, no booking details. The destination is cut down to plain letters,
+  // digits and a little punctuation because the other end shows it on a screen.
+  //   d = {to, planned (ms, when the route was planned), leftMi, leftH, now (ms), live (true when
+  //        the miles come from a GPS fix on the route, false when they are the plan from its start)}
+  // Returns null when there is nothing honest to share.
+  function tripSummary(d) {
+    if (!d || ![d.planned, d.leftMi, d.leftH, d.now].every(Number.isFinite) || d.planned <= 0 || d.leftMi < 0 || d.leftH < 0) return null;
+    const label = String(d.to == null ? '' : d.to).replace(/[^\p{L}\p{N} ,.'&()\/-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+    if (!label) return null;
+    const iso = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+    return { version: 1, tripId: 'r' + Math.floor(d.planned / 1000), destination: label, updatedAt: iso(d.now),
+      eta: iso(d.now + d.leftH * 3600e3), remainingMiles: Math.round(d.leftMi), basis: d.live ? 'position' : 'plan' };
+  }
+
+  const api = { dashboard, tripSummary, checkSummary, ahead, progress, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVStops = api;
 })(this);

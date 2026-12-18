@@ -181,3 +181,32 @@ test('dashboard: off route suspends the stop pick', () => {
   const row = ST.dashboard({ leftH: 4, leftMi: 240, arriveText: '~4 PM', stop: { state: 'off' } }).find(x => x.k === 'stop');
   assert.equal(row.big, 'Off route'); assert.equal(row.tone, 'warn');
 });
+
+// ---- Share trip summary (copied by hand into the rig's Home Assistant) ----
+const NOW = Date.parse('2026-12-18T12:00:00Z');
+const sum = (o = {}) => ST.tripSummary({ to: 'Example Park', planned: NOW - 600e3, leftMi: 171.6, leftH: 5, now: NOW + 432, live: true, ...o });
+test('trip summary: the shape Home Assistant expects, UTC to the second', () => {
+  assert.deepEqual(sum(), { version: 1, tripId: 'r' + (NOW - 600e3) / 1000, destination: 'Example Park', updatedAt: '2026-12-18T12:00:00Z', eta: '2026-12-18T17:00:00Z', remainingMiles: 172, basis: 'position' });
+  assert.ok(JSON.stringify(sum()).length <= 255, 'fits the 255 character box on the dashboard');
+  assert.ok(JSON.stringify(sum({ to: 'W'.repeat(200), leftMi: 2999.4 })).length <= 255);
+});
+test('trip summary: only these seven fields, so no position, track, key or link can ride along', () => {
+  const s = sum({ lat: 33.1, lon: -97.2, coords: [[1, 2]], key: 'secret', url: 'https://x.example', booking: 'ABC123' });
+  assert.deepEqual(Object.keys(s).sort(), ['basis', 'destination', 'eta', 'remainingMiles', 'tripId', 'updatedAt', 'version']);
+  assert.ok(!/secret|example|ABC123|33\.1/.test(JSON.stringify(s)));
+});
+test('trip summary: a hostile destination name is reduced to plain words', () => {
+  const s = sum({ to: '<img src=x onerror=alert(1)> [click](http://evil.example) {{ states("x") }}\n`rm -rf`' });
+  assert.ok(!/[<>\[\]{}"`=:\n\\]/.test(s.destination), s.destination);
+  assert.ok(s.destination.length <= 60);
+  assert.equal(sum({ to: "  Española  State   Park & Lodge (north) " }).destination, "Española State Park & Lodge (north)");
+});
+test('trip summary: nothing honest to share gives null, never a made-up record', () => {
+  for (const bad of [{ to: '' }, { to: '<<<>>>' }, { to: null }, { leftMi: NaN }, { leftMi: -1 }, { leftH: Infinity }, { planned: undefined }, { planned: 0 }, { now: NaN }])
+    assert.equal(sum(bad), null, JSON.stringify(bad));
+  assert.equal(ST.tripSummary(null), null);
+});
+test('trip summary: without a GPS fix on the route it says the miles are the plan, not a position', () => {
+  assert.equal(sum({ live: false }).basis, 'plan');
+  assert.equal(sum({ leftMi: 0, leftH: 0 }).remainingMiles, 0, 'a real zero stays zero');
+});
