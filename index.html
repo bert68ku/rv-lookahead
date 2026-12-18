@@ -65,6 +65,7 @@ dialog form{padding:16px}dialog::backdrop{background:#0008}
 .dr small{font-size:12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--mute)}.dr b{font-size:24px;line-height:1.15;overflow-wrap:anywhere}.dr span{font-size:14px;color:var(--mute)}
 .dr.t-ok{border-color:var(--ok)}.dr.t-warn{border-color:var(--warn);background:var(--warn-bg)}.dr.t-bad{border-color:var(--bad);background:var(--bad-bg)}.dr.t-unk{border-color:var(--unk)}.dr.t-ink{border-color:var(--primary)}
 .dact{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.dact button{min-height:56px;font-weight:800}.dact .pri{background:var(--primary);color:#fff;border-color:var(--primary)}
+.dshare{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.dshare button{min-height:44px}.dshare span{font-size:14px;overflow-wrap:anywhere}
 #best .bx{border:2px solid var(--primary);border-radius:12px;padding:12px;margin:0 0 12px;background:var(--card)}#best h3{margin:2px 0 4px;font-size:19px}#best .alt{display:block;width:100%;text-align:left;margin-top:6px}#best .alt small{display:block;font-weight:400;color:var(--mute)}#best .alt.go{width:auto}#best .kick{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--primary)}
 .why{list-style:none;margin:8px 0;padding:0}.why li{padding:2px 0 2px 26px;position:relative}.why li::before{position:absolute;left:0;font-weight:800}.why .ok::before{content:'✓';color:var(--ok)}.why .warn::before{content:'!';color:var(--warn);left:5px}.why .unk::before{content:'?';color:var(--unk);left:4px}.why .unk{color:var(--mute)}
 .sun{font-weight:600}.sun.late{color:var(--bad)}.sun.close{color:var(--warn)}.din{margin:6px 0 0}.fp b.big{display:block}.fp input{width:5em;display:inline-block}
@@ -310,9 +311,9 @@ td.nw{white-space:nowrap}
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=37.1"></script>
-<script src="providers.js?v=37.1"></script>
-<script src="stops.js?v=37.1"></script>
-<script src="app.js?v=37.1"></script>
+<script src="core.js?v=37.2"></script>
+<script src="providers.js?v=37.2"></script>
+<script src="stops.js?v=37.2"></script>
+<script src="app.js?v=37.2"></script>
 </body>
 </html>

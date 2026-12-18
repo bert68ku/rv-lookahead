@@ -64,6 +64,12 @@ Everything marks **unknown** separately from **confirmed**. Nothing here is a gu
   website and park map links. Campflare covers some of them legitimately.
 - A site's posted length is the pad length. Check slope, trees and turn radius on the park map before booking.
 
+## Share trip summary (v37.2)
+On the Drive view, **Share trip summary** copies one short line of text: destination name, miles left,
+ETA, when it was made, and whether it is based on your position or the plan. Paste it into the
+Home Assistant Plan tab (Trip from phone). It is a manual copy: the button sends nothing over the network, and the
+text holds no coordinates, route, key or link.
+
 ## Tests
 `npm test` is not needed. With Node 20 or newer:
 - `node test/core.test.js` route timeline, bands, fit parsing, sunset, ranking, fuel math
