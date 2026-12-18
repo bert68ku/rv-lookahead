@@ -331,6 +331,24 @@
     return null;
   }
 
+  // Vehicle limits go out rounded UP to the router's precision. Rounding to nearest could send a
+  // rig 5 mm shorter than it is. The tiny epsilon keeps a value already on the step from bumping.
+  function ceilTo(x, decimals) { const k = 10 ** decimals; return Math.ceil(x * k - 1e-6) / k; }
+
+  // What to tell the driver when the router did not apply the propane restrictions that were asked
+  // for. asked: propane avoidance was on. req: the helper's `request` ({hazmat, hazmatAsked}).
+  function hazmatNote(asked, req) {
+    if (!asked) return '';
+    if (!req || req.hazmat === undefined) return 'Unknown: the helper did not say which propane restrictions it sent to HERE. Check tunnel rules yourself.';
+    const want = req.hazmatAsked || 'flammable,gas';
+    if (!req.hazmat) return 'This route was calculated without any propane restrictions, because HERE rejected them. Tunnels that ban propane were NOT avoided.';
+    if (req.hazmat !== want) {
+      const lost = want.split(',').filter(c => !req.hazmat.split(',').includes(c));
+      return 'HERE did not accept the "' + lost.join(', ') + '" category, so only "' + req.hazmat + '" was applied. Roads that ban ' + lost.join(', ') + ' cargo may not have been avoided.';
+    }
+    return '';
+  }
+
   function orsBody(start, end, rig, avoidHazmat) {
     return {
       coordinates: [start, end],
@@ -340,10 +358,10 @@
         vehicle_type: 'hgv',
         profile_params: {
           restrictions: {
-            height: +(rig.heightFt * FT).toFixed(2),
-            width: +(rig.widthFt * FT).toFixed(2),
-            length: +(rig.totalFt * FT).toFixed(2),
-            weight: +(rig.weightLb / LB_PER_T).toFixed(1),
+            height: ceilTo(rig.heightFt * FT, 2),
+            width: ceilTo(rig.widthFt * FT, 2),
+            length: ceilTo(rig.totalFt * FT, 2),
+            weight: ceilTo(rig.weightLb / LB_PER_T, 1),
             hazmat: !!avoidHazmat,
           },
         },
@@ -439,6 +457,6 @@
     return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' m';
   }
 
-  const api = { stopEvidence, arrivalHours, sunTimes, rankStops, fmtMin, fuelRange, hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, parseOrs, fmtHrs, MI, FT };
+  const api = { stopEvidence, arrivalHours, sunTimes, rankStops, fmtMin, fuelRange, hav, buildTimeline, nearestIndex, indexAtTime, sample, makeBands, windowIndices, overpassQuery, classify, lenFt, fit, amenities, placeResults, placePoint, bearing, crosswind, weatherPoints, rateWeather, inGeom, offset, roadSummary, routeBoxes, poiQuery, classifyPoi, bboxOf, orsBody, ceilTo, hazmatNote, parseOrs, fmtHrs, MI, FT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVCore = api;
 })(this);

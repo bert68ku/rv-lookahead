@@ -161,13 +161,15 @@ function noticeHtml() {
   const here = route.source && /^HERE/.test(route.source);
   if (!here) return `<div class="nb warn" style="flex-basis:100%"><b>Clearances: unknown.</b> This route came from OpenRouteService, which applies your height and weight but does not report restrictions it could not avoid. Watch posted signs.</div>`;
   const ns = noticeList();
+  const hz = C.hazmatNote(route.rig ? route.rig.hazmat : S.hazmat, route.request);
+  const hzHtml = hz ? `<div class="nb err" style="flex-basis:100%"><b>⚠ Propane restrictions not fully applied.</b> ${esc(hz)}</div>` : '';
   const caveat = '<span class="note"> Based on HERE map data, which can be missing or out of date. Not a guarantee: obey posted signs.</span>';
-  if (!ns.length) return `<div class="nb ok" style="flex-basis:100%"><b>HERE reported nothing on this route it couldn't avoid</b> for ${S.heightFt} ft tall, ${S.totalFt} ft, ${Math.round(S.weightLb).toLocaleString()} lb${route.avoidDirt === false ? '' : ', unpaved roads avoided'}.${caveat}</div>`;
+  if (!ns.length) return hzHtml + `<div class="nb ok" style="flex-basis:100%"><b>HERE reported nothing on this route it couldn't avoid</b> for ${S.heightFt} ft tall, ${S.totalFt} ft, ${Math.round(S.weightLb).toLocaleString()} lb${route.avoidDirt === false ? '' : ', unpaved roads avoided'}.${caveat}</div>`;
   const row = n => `<li><span class="tag" style="background:${isCrit(n) ? 'var(--bad)' : 'var(--warn)'}">${isCrit(n) ? 'Could not avoid' : 'Caution'}</span> ${esc(noticeText(n))}` +
     (n.at ? ` · <a href="#" data-nat="${n.at[1]},${n.at[0]}">show on map</a>${n.mi != null ? ' (mile ' + Math.round(n.mi) + ')' : ''}` : ' · <i>HERE did not say where on the route</i>') +
     ` <span class="note">[HERE ${esc(n.code || '')}]</span></li>`;
   const crit = ns.filter(isCrit).length;
-  return `<div class="nb ${crit ? 'err' : 'warn'}" style="flex-basis:100%"><b>⚠ ${crit ? crit + ' restriction' + (crit > 1 ? 's' : '') + ' HERE could not route around' : 'Cautions from HERE'}.</b> Check these before you drive:<ul>` + ns.map(row).join('') + `</ul>${caveat}</div>`;
+  return hzHtml + `<div class="nb ${crit ? 'err' : 'warn'}" style="flex-basis:100%"><b>⚠ ${crit ? crit + ' restriction' + (crit > 1 ? 's' : '') + ' HERE could not route around' : 'Cautions from HERE'}.</b> Check these before you drive:<ul>` + ns.map(row).join('') + `</ul>${caveat}</div>`;
 }
 function drawNotices() {
   lyr.notice.clearLayers();
@@ -288,7 +290,7 @@ async function getRoute(a, b) {
   if (helperOn() && P.helper.caps.here) {
     try {
       const j = await P.helper.call('/here/route', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(C.orsBody(a, b, rig(), S.hazmat)) });
-      return Object.assign(C.parseOrs(j), { source: 'HERE truck routing', notices: j.notices || [], avoidDirt: j.request ? j.request.avoidDirt : null });
+      return Object.assign(C.parseOrs(j), { source: 'HERE truck routing', notices: j.notices || [], avoidDirt: j.request ? j.request.avoidDirt : null, request: j.request || null });
     } catch (e) {
       if (/no truck-legal route/i.test(e.message)) throw e;
       const r = await getRouteOrs(a, b);
