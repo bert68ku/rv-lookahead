@@ -162,6 +162,21 @@
       eta: iso(d.now + d.leftH * 3600e3), remainingMiles: Math.round(d.leftMi), basis: d.live ? 'position' : 'plan' };
   }
 
-  const api = { dashboard, tripSummary, checkSummary, ahead, progress, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
+  // A rig change plans the saved route again. Its saved end points may only be reused while the
+  // trip boxes still say what that route was planned for (or are empty, as after a reload).
+  // Once either box holds different text, the boxes win and the normal Plan path runs, so a new
+  // label can never be stored with the old end points. Returns 'saved' or 'form'.
+  function replanMode(route, toText, fromText) {
+    const norm = s => String(s == null ? '' : s).trim();
+    const same = (box, was) => !norm(box) || norm(box) === norm(was);
+    return route && route.ends && same(toText, route.to) && same(fromText, route.from) ? 'saved' : 'form';
+  }
+  // A GPS fix only counts as "where the rig is now" for a few minutes. fixAt and now are ms.
+  const FIX_MAX_MIN = 5;
+  function fixFresh(fixAt, now) {
+    return Number.isFinite(fixAt) && Number.isFinite(now) && fixAt > 0 && now - fixAt <= FIX_MAX_MIN * 60e3 && fixAt - now <= 60e3;
+  }
+
+  const api = { replanMode, fixFresh, FIX_MAX_MIN, dashboard, tripSummary, checkSummary, ahead, progress, nameKey, mergeLive, detourKey, candidate, fuelStops, SOONER, bandLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RVStops = api;
 })(this);

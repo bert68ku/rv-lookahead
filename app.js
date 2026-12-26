@@ -15,7 +15,7 @@ const store = {
 };
 let S = Object.assign({}, DEF, store.get('settings', {}));
 let route = store.get('route', null);      // {coords,time,dist,summary,from,to,planned}
-let here = null;                           // [lon,lat]
+let here = null, hereAt = 0;               // [lon,lat], and when that fix was taken (ms)
 let fromPt = null, toPt = null;
 let results = [], curBand = null, lastSearchT = null, watchId = null;
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
@@ -1233,12 +1233,14 @@ function renderDrive() {
 async function shareTrip() {
   const msg = t => { const el = $('shareMsg'); if (el) el.textContent = t; };
   if (!route) return msg('Plan a route first.');
-  const si = startIndex(), n = route.coords.length - 1;
-  const sum = ST.tripSummary({ to: route.to, planned: route.planned, now: Date.now(), live: !!here && !offRoute,
+  // An old fix is not a position: past a few minutes it is shared as the plan, never as "where we are now".
+  const now = Date.now(), fresh = !!here && ST.fixFresh(hereAt, now), old = !!here && !fresh;
+  const at = startIndex(), si = fresh && !offRoute ? at : 0, n = route.coords.length - 1;
+  const sum = ST.tripSummary({ to: route.to, planned: route.planned, now, live: fresh && !offRoute,
     leftMi: (route.dist[n] - route.dist[si]) / C.MI, leftH: (route.time[n] - route.time[si]) * pace() / 3600 });
   if (!sum) return msg('Nothing to share yet: the route has no destination name or distance.');
   const text = JSON.stringify(sum);
-  try { await navigator.clipboard.writeText(text); return msg('Copied. Paste it into "Trip from phone" on the Plan tab.' + (sum.basis === 'plan' ? ' No GPS fix on the route, so the miles are the whole plan.' : '')); } catch {}
+  try { await navigator.clipboard.writeText(text); return msg('Copied. Paste it into "Trip from phone" on the Plan tab.' + (sum.basis !== 'plan' ? '' : old ? ` The last GPS fix is ${Math.round((now - hereAt) / 60e3)} min old, so the miles are the whole plan. Tap Follow me first for live miles.` : ' No GPS fix on the route, so the miles are the whole plan.')); } catch {}
   try { if (navigator.share) { await navigator.share({ text }); return msg('Shared.'); } } catch {}
   msg('Could not copy. Select this text and copy it by hand: ' + text);
 }
@@ -1290,10 +1292,11 @@ $('poiCard').addEventListener('click', e => {
 });
 
 // ---------- Location ----------
+const fixTime = p => Number.isFinite(p.timestamp) && p.timestamp > 0 ? Math.min(p.timestamp, Date.now()) : Date.now();
 function locate() {
   return new Promise((res, rej) => {
     if (!navigator.geolocation) return rej(new Error('This browser has no location.'));
-    navigator.geolocation.getCurrentPosition(p => { here = [p.coords.longitude, p.coords.latitude]; drawMe(); res(here); },
+    navigator.geolocation.getCurrentPosition(p => { here = [p.coords.longitude, p.coords.latitude]; hereAt = fixTime(p); drawMe(); res(here); },
       e => rej(new Error('Location blocked or unavailable (' + e.message + '). You can type a start instead.')), { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
   });
 }
@@ -1307,7 +1310,7 @@ $('follow').addEventListener('click', () => {
   if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; b.setAttribute('aria-pressed', 'false'); b.textContent = 'Follow me'; status('Stopped following.'); return; }
   if (!navigator.geolocation) return status('This browser has no location.', true);
   watchId = navigator.geolocation.watchPosition(p => {
-    here = [p.coords.longitude, p.coords.latitude]; drawMe();
+    here = [p.coords.longitude, p.coords.latitude]; hereAt = fixTime(p); drawMe();
     hereHeading = p.coords.speed > 2 && p.coords.heading != null && !isNaN(p.coords.heading) ? p.coords.heading : null;   // heading only means something while moving
     if (!route) return;
     const si = startIndex(); drawBands(si); summary();
@@ -1353,9 +1356,10 @@ $('plan').addEventListener('click', async () => {
     if (!a) { if ($('from').value.trim()) { await find('from', 'fromHits', h => { fromPt = h.pt; $('from').value = h.label; $('plan').click(); }); return; } a = here || await locate(); }
     status('Planning an RV-safe route...'); busy('Planning an RV-safe route for your rig...'); $('plan').disabled = true;
     const requestedRig = { ...rig(), hazmat: !!S.hazmat }, requestedEnd = toPt;
+    const toLabel = $('to').value, fromLabel = $('from').value || 'My location';   // read with the points they belong to, before the wait
     const r = await getRoute(a, toPt);
     if (requestedEnd !== toPt || rigKey(requestedRig) !== rigKey({ ...rig(), hazmat: !!S.hazmat })) throw new Error('Destination or rig changed while routing. Tap Plan route again.');
-    route = Object.assign(r, { to: $('to').value, from: $('from').value || 'My location', planned: Date.now(), rig: Object.assign(rig(), { hazmat: !!S.hazmat }), ends: [a, toPt] });
+    route = Object.assign(r, { to: toLabel, from: fromLabel, planned: Date.now(), rig: Object.assign(rig(), { hazmat: !!S.hazmat }), ends: [a, toPt] });
     store.set('route', route);
     drawRoute(); lastSearchT = null; curBand = null; tripOpen = false; wxRows = null; trafficOut = null; alertAreas = []; svc = { weather: 'loading', alerts: 'loading', traffic: 'loading' };
     const camps = searchCamps();   // starts its map-server request first so campgrounds are not stuck behind stops
@@ -1386,7 +1390,17 @@ $('setForm').addEventListener('submit', e => {
     if (routeStale()) {
       // Size, weight or propane setting changed: the old route was checked for a different rig. Plan it again.
       summary();
-      if (route.ends) { fromPt = route.ends[0]; toPt = route.ends[1]; if (!$('to').value.trim()) $('to').value = route.to || ''; status('Rig settings changed. Planning the route again for the new size...'); $('plan').click(); return; }
+      if ($('plan').disabled) return status('Rig settings changed while a route was still loading. Tap Plan route again: this route was checked for the old size.', true);
+      if (ST.replanMode(route, $('to').value, $('from').value) === 'saved') {
+        // The boxes still describe the saved route: reuse its end points, and show the labels that go with them.
+        fromPt = route.ends[0]; toPt = route.ends[1]; $('to').value = route.to || ''; $('from').value = route.from && route.from !== 'My location' ? route.from : '';
+        status('Rig settings changed. Planning the route again for the new size...'); $('plan').click(); return;
+      }
+      if (route.ends || $('to').value.trim()) {
+        // The trip boxes were edited since this route was planned. Plan what they say now, never the old end points under a new name.
+        if (!tripOpen) $('tripEdit').click();
+        $('plan').click(); return;
+      }
       status('Rig settings changed. Tap Plan route again: this route was checked for the old size.', true);
     }
     curBand = null; searchCamps();

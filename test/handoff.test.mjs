@@ -210,3 +210,35 @@ test('trip summary: without a GPS fix on the route it says the miles are the pla
   assert.equal(sum({ live: false }).basis, 'plan');
   assert.equal(sum({ leftMi: 0, leftH: 0 }).remainingMiles, 0, 'a real zero stays zero');
 });
+
+// ---- Travel handoff: a label must stay with its end points, and an old fix is not a position ----
+const saved = { to: 'Hays, KS, USA', from: 'Denver, CO, USA', ends: [[-104.99, 39.74], [-99.32, 38.88]] };
+test('rig change replan: saved end points are reused only while the trip boxes still describe that route', () => {
+  assert.equal(ST.replanMode(saved, 'Hays, KS, USA', 'Denver, CO, USA'), 'saved');
+  assert.equal(ST.replanMode(saved, '', ''), 'saved', 'boxes are empty after a reload');
+  assert.equal(ST.replanMode(saved, ' Hays, KS, USA ', ''), 'saved');
+  assert.equal(ST.replanMode({ ...saved, from: 'My location' }, 'Hays, KS, USA', ''), 'saved');
+});
+test('rig change replan: edited destination or start text is never paired with the old end points', () => {
+  assert.equal(ST.replanMode(saved, 'Salina KS', 'Denver, CO, USA'), 'form');
+  assert.equal(ST.replanMode(saved, 'Hays, KS, USA', 'Limon'), 'form');
+  assert.equal(ST.replanMode({ ...saved, from: 'My location' }, '', 'Limon'), 'form');
+  assert.equal(ST.replanMode({ to: 'Hays', from: 'Denver' }, 'Hays', 'Denver'), 'form', 'an old saved route without end points');
+  assert.equal(ST.replanMode(null, '', ''), 'form');
+});
+test('GPS fix age: only a fix from the last few minutes counts as a position', () => {
+  assert.equal(ST.fixFresh(NOW - 30e3, NOW), true);
+  assert.equal(ST.fixFresh(NOW - ST.FIX_MAX_MIN * 60e3, NOW), true);
+  assert.equal(ST.fixFresh(NOW - ST.FIX_MAX_MIN * 60e3 - 1, NOW), false);
+  assert.equal(ST.fixFresh(NOW - 3 * 3600e3, NOW), false, 'a three hour old fix');
+  for (const bad of [0, undefined, null, NaN, NOW + 3600e3]) assert.equal(ST.fixFresh(bad, NOW), false, String(bad));
+});
+test('app wiring: the share and the rig-change replan go through those two checks', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.match(app, /ST\.fixFresh\(hereAt, now\)/);
+  assert.match(app, /live: fresh && !offRoute/);
+  assert.match(app, /ST\.replanMode\(route, \$\('to'\)\.value, \$\('from'\)\.value\) === 'saved'/);
+  assert.equal((app.match(/hereAt = fixTime\(p\)/g) || []).length, 2, 'both places that take a fix record its time');
+  assert.doesNotMatch(app, /to: \$\('to'\)\.value, from:/, 'labels are read before the routing wait, with their points');
+});
